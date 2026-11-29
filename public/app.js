@@ -2451,6 +2451,7 @@ function requestCourseCancellationDetails() {
 
   if (action === "select-associate-application") {
     state.selectedAssociateApplicationId = actionTarget.dataset.applicationId;
+    state.activeView = "associates";
     associatesSectionMode = "applications";
     render();
     requestAnimationFrame(() => focusAssociatesSidePanel());

@@ -21,12 +21,12 @@ const focusStart = app.indexOf("function focusAssociatesSidePanel() {");
 const focusEnd = app.indexOf("\nfunction focusAssociatesWorkbench()", focusStart);
 assert.ok(focusStart >= 0 && focusEnd > focusStart, "Associate side-panel focus helper must exist");
 
-function runHandler(action, dataset) {
+function runHandler(action, dataset, activeView = "associates") {
   const events = [];
   const context = {
     action,
     actionTarget: { dataset },
-    state: {},
+    state: { activeView },
     associatesSectionMode: "directory",
     render: () => events.push("render"),
     requestAnimationFrame: (callback) => {
@@ -54,6 +54,12 @@ const cases = [
   ["select-associate-payment-submission", { submissionId: "submission-qa" }, "selectedAssociatePaymentSubmissionId", "submission-qa", "associate-payment", "fees"],
   ["select-associate-profile-request", { requestId: "request-qa" }, "selectedAssociateProfileRequestId", "request-qa", "associate-profile", "profiles"]
 ];
+
+for (const activeView of ["overview", "associates", "reports"]) {
+  const { context } = runHandler("select-associate-application", { applicationId: "application-qa" }, activeView);
+  assert.equal(context.state.activeView, "associates", "Opening an application must navigate to its detail from any dashboard");
+  assert.equal(context.state.selectedAssociateApplicationId, "application-qa");
+}
 
 for (const [action, dataset, selectedKey, selectedValue, associateId, mode] of cases) {
   const { context, events } = runHandler(action, dataset);

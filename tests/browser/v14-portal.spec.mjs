@@ -18,7 +18,7 @@ function dayFromNow(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function createCampus({ teacher = false } = {}) {
+async function createCampus({ teacher = false, applications = false } = {}) {
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
   const port = portProbe.address().port;
@@ -29,6 +29,12 @@ async function createCampus({ teacher = false } = {}) {
   const seed = JSON.parse(await readFile(join(root, "data/qa-private-seed.json"), "utf8"));
   const password = `Synthetic-V14-${randomUUID()}`;
   const year = new Date().getUTCFullYear();
+  if (applications) seed.associateApplications = ["approve", "reject", "direct"].map((id, index) => ({
+    id: `application-${id}`, firstName: `Solicitud ${id}`, lastName: "QA",
+    email: `application-${id}@example.test`, phone: "600000000", dni: ["00000001R", "00000002W", "00000003A"][index],
+    service: "Synthetic QA", paymentProof: "synthetic.pdf", status: "Pendiente de revision",
+    createdAt: new Date().toISOString()
+  }));
   const users = {
     member: { name: "Socio QA V14", associateId: "associate-member" },
     limited: { name: "Cuota pendiente QA", associateId: "associate-limited" },
@@ -127,6 +133,45 @@ const profiles = [
   { name: "Android emulado", browserName: "chromium", options: devices["Pixel 7"] },
   { name: "iPhone emulado", browserName: "webkit", options: devices["iPhone 13"] }
 ];
+
+for (const { name, browserName, options } of profiles) {
+  test(`solicitudes desde portada: abrir, aprobar y rechazar (${name})`, async ({ browser }) => {
+    const campus = await createCampus({ applications: true });
+    let page, webkitBrowser;
+    try {
+      if (browserName === "webkit") webkitBrowser = await webkit.launch();
+      page = await openAs(webkitBrowser || browser, campus, "admin", options);
+      const errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.locator('[data-action="select-associate-application"][data-application-id="application-approve"]').click();
+      await expect(page.locator('[data-associate-review-detail]')).toContainText("Solicitud approve");
+      const approved = page.waitForResponse(r => r.url().endsWith("/application-approve/approve"));
+      await expect(page.locator('[data-associate-review-detail] [data-action="approve-associate"]')).toBeEnabled();
+      await page.locator('[data-associate-review-detail] [data-action="approve-associate"]').click();
+      expect((await approved).status()).toBe(200);
+      const snapshot = await (await page.request.get(`${campus.baseURL}/api/state`)).json();
+      expect(snapshot.associateApplications.find(a => a.id === "application-approve").status).toBe("Aprobada");
+      await page.reload();
+      if (options.isMobile) await page.getByRole("button", { name: "Abrir menú principal" }).click();
+      await page.locator("#nav").getByRole("button", { name: "Vision general", exact: true }).click();
+      const rejected = page.waitForResponse(r => r.url().endsWith("/application-reject/reject"));
+      await page.locator('[data-action="reject-associate"][data-application-id="application-reject"]').click();
+      expect((await rejected).status()).toBe(200);
+      await expect(page.locator('[data-action="reject-associate"][data-application-id="application-reject"]')).toHaveCount(0);
+      const finalState = await (await page.request.get(`${campus.baseURL}/api/state`)).json();
+      expect(finalState.associateApplications.find(a => a.id === "application-reject").status).toBe("Rechazada");
+      const direct = page.waitForResponse(r => r.url().endsWith("/application-direct/approve"));
+      await page.locator('[data-action="approve-associate"][data-application-id="application-direct"]').click();
+      expect((await direct).status()).toBe(200);
+      await expect(page.locator('[data-action="approve-associate"][data-application-id="application-direct"]')).toHaveCount(0);
+      expect(errors).toEqual([]);
+    } finally {
+      await page?.context().close();
+      await webkitBrowser?.close();
+      await campus.close();
+    }
+  });
+}
 
 for (const { name, browserName, options } of profiles) {
   test(`docente asignado con rol socio: documentos y test (${name})`, async ({ browser }, testInfo) => {
