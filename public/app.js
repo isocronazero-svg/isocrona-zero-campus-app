@@ -275,6 +275,7 @@ const ASSOCIATE_ONBOARDING_LABELS = {
 const ADMIN_ONLY_TOP_LEVEL_VIEWS = new Set(["associates", "validations", "members", "reports", "automation", "activity"]);
 
 const navElement = document.getElementById("nav");
+const memberQuickNav = document.getElementById("memberQuickNav");
 const metricsElement = document.getElementById("metrics");
 const mainPanel = document.getElementById("mainPanel");
 const sidePanel = document.getElementById("sidePanel");
@@ -764,6 +765,42 @@ document.addEventListener("click", async (event) => {
   event.preventDefault();
 
   const action = actionTarget.dataset.action;
+  if (action === "instructor-group-upload") {
+    const button = actionTarget;
+    if (button.disabled) return;
+    const panel = button.closest("[data-instructor-group-upload]");
+    const file = panel.querySelector('input[type="file"]').files[0];
+    const identity = session;
+    button.disabled = true;
+    try {
+      if (!file || !file.size || file.size > 20_000_000) throw new Error("Selecciona un archivo de hasta 20 MB");
+      const contentBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.readAsDataURL(file);
+      });
+      if (session !== identity) return;
+      const response = await fetch(`/api/campus-groups/${encodeURIComponent(panel.dataset.groupId)}/documents`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ moduleId: panel.dataset.moduleId, title: panel.querySelector('input[type="text"]').value || file.name,
+          attachment: { name: file.name, contentBase64 } })
+      });
+      const result = await readJsonResponse(response, "No se pudo subir el documento");
+      if (session !== identity) return;
+      if (!response.ok) throw new Error(result.error || "No se pudo subir el documento");
+      panel.querySelector('input[type="file"]').value = "";
+      showToast("Documento guardado", "success");
+      await refreshState();
+      if (session === identity) render();
+    } catch (error) { if (session === identity) showToast(error.message, "error"); }
+    finally { button.disabled = false; }
+    return;
+  }
+  if (action.startsWith("teaching-")) {
+    await saveTeachingContent(actionTarget);
+    return;
+  }
   const courseId = actionTarget.dataset.courseId;
   const memberId = actionTarget.dataset.memberId;
   let shouldPersist = false;
@@ -802,8 +839,7 @@ document.addEventListener("click", async (event) => {
       expandedNavViews.add("test");
     }
     const requestedAnchorId = String(actionTarget.dataset.anchor || "").trim();
-    const normalizedRequestedView =
-      requestedView === "overview" && shouldUseMemberProfileAsPrimaryView() ? "join" : requestedView;
+    const normalizedRequestedView = requestedView;
     const effectiveRequestedView = resolveCampusAliasView(normalizedRequestedView);
     const navItem = navItems.find((item) => item.id === effectiveRequestedView);
 
@@ -1721,6 +1757,88 @@ document.addEventListener("click", async (event) => {
       return;
     }
 
+function requestCourseCancellationDetails() {
+  return new Promise((resolve) => {
+    const overlay = document.createElement("div");
+    overlay.className = "course-cancellation-overlay";
+    overlay.setAttribute("role", "presentation");
+    const dialog = document.createElement("section");
+    dialog.className = "course-cancellation-dialog";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-labelledby", "course-cancellation-title");
+    dialog.innerHTML = `<h2 id="course-cancellation-title">Dar de baja al alumno</h2>
+      <p>Se liberará la plaza y se conservará el historial de inscripción y pago.</p>
+      <form class="course-cancellation-form">
+        <label>Motivo de la baja <textarea name="reason" required maxlength="1000" rows="3"></textarea></label>
+        <label>Importe de devolución (€) <input name="amount" type="number" min="0" step="0.01" value="0" required inputmode="decimal"></label>
+        <p class="course-cancellation-note">Si hay devolución, quedará pendiente hasta que se confirme su pago fuera de la aplicación. No se realizan transferencias automáticamente.</p>
+        <div class="course-cancellation-buttons"><button type="button" data-cancel>Cancelar</button><button type="submit">Confirmar baja</button></div>
+      </form>`;
+    overlay.append(dialog);
+    document.body.append(overlay);
+    const previousFocus = document.activeElement;
+    const close = (value) => {
+      document.removeEventListener("keydown", onKeyDown, true);
+      overlay.remove();
+      if (previousFocus && previousFocus.isConnected) previousFocus.focus();
+      resolve(value);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") { event.preventDefault(); close(null); }
+      if (event.key === "Tab") {
+        const controls = [...dialog.querySelectorAll("textarea, input, button")];
+        const first = controls[0], last = controls[controls.length - 1];
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    dialog.querySelector("[data-cancel]").addEventListener("click", () => close(null));
+    overlay.addEventListener("click", (event) => { if (event.target === overlay) close(null); });
+    dialog.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      const reason = form.elements.reason.value.trim();
+      const refundAmount = Number(form.elements.amount.value);
+      if (!reason || !Number.isFinite(refundAmount) || refundAmount < 0) return;
+      close({ reason, refundAmount });
+    });
+    dialog.querySelector("textarea").focus();
+  });
+}
+
+  if ((action === "cancel-course-enrollment" || action === "confirm-course-refund") && isAdminView() && courseId) {
+    const submissionId = actionTarget.dataset.submissionId;
+    if (!submissionId) return;
+    const cancelling = action === "cancel-course-enrollment";
+    let body = {};
+    if (cancelling) {
+      const details = await requestCourseCancellationDetails();
+      if (!details) return;
+      body = details;
+    } else if (!window.confirm("¿Confirmas que el dinero YA se ha devuelto por fuera de la aplicación? Esta acción solo registra la devolución como realizada y la descuenta del saldo neto de tesorería. No envía dinero ni realiza transferencias.")) {
+      return;
+    }
+    try {
+      const suffix = cancelling ? "cancel" : "refund-confirm";
+      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/enrollment-submissions/${encodeURIComponent(submissionId)}/${suffix}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const payload = await readJsonResponse(response, "No se pudo registrar la operación.");
+      if (!response.ok || payload.ok === false) throw new Error(payload.error || "Operación no completada.");
+      await refreshState();
+      applySessionToState();
+      showToast(payload.message || "Operación registrada", "success");
+      render();
+    } catch (error) {
+      showToast(error.message || "No se pudo completar la operación", "error");
+    }
+    return;
+  }
+
   if (action === "set-enrollment-submission-status" && isAdminView() && courseId) {
     const submissionId = actionTarget.dataset.submissionId;
     const nextStatus = actionTarget.dataset.status;
@@ -2333,6 +2451,7 @@ document.addEventListener("click", async (event) => {
 
   if (action === "select-associate-application") {
     state.selectedAssociateApplicationId = actionTarget.dataset.applicationId;
+    state.activeView = "associates";
     associatesSectionMode = "applications";
     render();
     requestAnimationFrame(() => focusAssociatesSidePanel());
@@ -5277,7 +5396,7 @@ async function persistCourseEditorAndRender(course, successMessage) {
     "contentTemplate", "contentStatus", "objectives", "sessions", "modules", "resources", "questionBank",
     "materials", "evaluationCriteria", "certificateCity", "certificateContents",
     "feedbackEnabled", "feedbackRequiredForDiploma", "feedbackTeachers",
-    "sharedTestQuestionIds", "sharedTestPublished"
+    "sharedTestQuestionIds", "sharedTestPublished", "teachingRevision"
   ];
   const payload = Object.fromEntries(fields.filter(key => Object.prototype.hasOwnProperty.call(course, key))
     .map(key => [key, course[key]]));
@@ -6183,6 +6302,18 @@ function renderNav() {
     }
     return state.activeView === item.id;
   };
+
+  // Keep the full sidebar intact; quick access is a second, compact route to existing views.
+  if (memberQuickNav) {
+    const quickItems = !isAdminView() && session && !session.mustChangePassword
+      ? effectiveNavItems.filter((item) => ["overview", "campus", "test", "diplomas"].includes(item.id) && isViewAllowed(item.id))
+      : [];
+    memberQuickNav.hidden = quickItems.length === 0;
+    memberQuickNav.innerHTML = quickItems.map((item) => {
+      const active = isNavItemActive(item);
+      return `<button class="ghost-button${active ? " active" : ""}" type="button" data-action="${item.action || "nav"}" data-view="${item.view || item.id}"${item.mode ? ` data-mode="${item.mode}"` : ""}${active ? ' aria-current="page"' : ""}>${escapeHtml(item.label)}</button>`;
+    }).join("");
+  }
 
   navElement.innerHTML = effectiveNavItems
     .filter((item) => isViewAllowed(item.id))
@@ -7133,6 +7264,7 @@ function renderJoinView() {
               <p class="muted"><strong>Participante:</strong> ${escapeHtml(member?.name || session?.name || "Sin nombre")}</p>
               <p class="muted"><strong>Email:</strong> ${escapeHtml(member?.email || session?.email || "-")}</p>
               <p class="muted"><strong>Tipo:</strong> Acceso solo campus para cursos abiertos.</p>
+              ${!isMemberPreviewSession() ? '<button class="ghost-button" type="button" id="v13PreferencesOpen">Camiseta e idioma del diploma</button>' : ""}
             </div>
             <div class="mail-card">
               <h4>Que ganas al hacerte socio</h4>
@@ -7163,6 +7295,7 @@ function renderJoinView() {
             <p class="eyebrow">Estado de socio</p>
             <h3>Mi perfil</h3>
             <p class="muted">Tus datos, cuotas y formación, en un mismo lugar.</p>
+            ${!previewOnly ? '<button class="ghost-button" type="button" id="v13PreferencesOpen">Camiseta e idioma del diploma</button>' : ""}
           </div>
         </div>
 
@@ -8140,6 +8273,71 @@ function renderAssociates() {
         }
       </div>
 
+      <div class="mail-card associate-search-featured associate-anchor" id="associateQuickSearch">
+        <div class="panel-header">
+          <div>
+            <h4>Buscador de socios</h4>
+            <p class="muted">Busca un socio y abre su ficha al momento.</p>
+          </div>
+          ${
+            selectedAssociate
+              ? `<span class="small-chip">Ficha activa: ${escapeHtml(getAssociateFullName(selectedAssociate))}</span>`
+              : `<span class="small-chip">Sin ficha activa</span>`
+          }
+        </div>
+        <div class="course-grid associate-search-grid">
+          <label class="inline-field">
+            Buscar socio
+            <input id="associateSearchFilter" value="${escapeHtml(associateFilters.query)}" placeholder="Ej. Carlos, socio 1, DNI, telefono, CPBC..." />
+          </label>
+          <div class="associate-search-panel">
+            <div class="chip-row">
+              <button class="ghost-button" type="button" data-action="set-associate-filter-preset" data-preset="census">Ver todo el censo</button>
+              <button class="ghost-button" type="button" data-action="set-associate-filter-preset" data-preset="incidents">Solo incidencias</button>
+              <button class="primary-button" type="button" data-action="run-associate-search">Buscar</button>
+            </div>
+            <p class="muted">
+              ${
+                String(associateFilters.query || "").trim()
+                  ? `${quickAssociateMatches.length} resultado(s) rapido(s). Pulsa uno o usa Enter para abrir la primera ficha.`
+                  : "Empieza a escribir y abre la ficha al instante."
+              }
+            </p>
+            <div class="chip-row">
+              <span class="small-chip">Censo: ${state.associates.length}</span>
+              <span class="small-chip">Filtrados: ${filteredCollections.associates.length}</span>
+            </div>
+            <div class="associate-search-results">
+                ${
+                  String(associateFilters.query || "").trim()
+                    ? quickAssociateMatches.length
+                      ? quickAssociateMatches
+                          .map(
+                            (associate) => `
+                            <button class="ghost-button associate-search-result" type="button" data-action="select-associate" data-associate-id="${associate.id}">
+                              <strong>#${escapeHtml(String(associate.associateNumber || "-"))} ${escapeHtml(getAssociateFullName(associate))}</strong>
+                              <span>${escapeHtml(
+                                [
+                                  associate.service || "Sin servicio",
+                                  associate.status || "Sin estado",
+                                  getAssociateLegacyReviewIssues(associate).length
+                                    ? getAssociateLegacyReviewIssues(associate).join(" | ")
+                                    : associate.email || associate.phone || "Sin detalle"
+                                ].join(" • ")
+                              )}</span>
+                            </button>
+                          `
+                          )
+                          .join("")
+                      : `<p class="status-note warning">No hay socios que coincidan con esa busqueda.</p>`
+                    : `<p class="muted">Busca por nombre, numero, email, telefono, DNI o servicio.</p>`
+                }
+            </div>
+          </div>
+        </div>
+      </div>
+
+
       <section class="associate-anchor" id="associateOnboardingBatch" aria-busy="${associateOnboardingBusy}">
         <div class="panel-header">
           <div>
@@ -8360,69 +8558,6 @@ function renderAssociates() {
         }
       </div>
 
-      <div class="mail-card">
-        <div class="panel-header">
-          <div>
-            <h4>Buscador de socios</h4>
-            <p class="muted">Busca un socio y abre su ficha al momento.</p>
-          </div>
-          ${
-            selectedAssociate
-              ? `<span class="small-chip">Ficha activa: ${escapeHtml(getAssociateFullName(selectedAssociate))}</span>`
-              : `<span class="small-chip">Sin ficha activa</span>`
-          }
-        </div>
-        <div class="course-grid associate-search-grid">
-          <label class="inline-field">
-            Buscar socio
-            <input id="associateSearchFilter" value="${escapeHtml(associateFilters.query)}" placeholder="Ej. Carlos, socio 1, DNI, telefono, CPBC..." />
-          </label>
-          <div class="associate-search-panel">
-            <div class="chip-row">
-              <button class="ghost-button" type="button" data-action="set-associate-filter-preset" data-preset="census">Ver todo el censo</button>
-              <button class="ghost-button" type="button" data-action="set-associate-filter-preset" data-preset="incidents">Solo incidencias</button>
-              <button class="primary-button" type="button" data-action="run-associate-search">Buscar</button>
-            </div>
-            <p class="muted">
-              ${
-                String(associateFilters.query || "").trim()
-                  ? `${quickAssociateMatches.length} resultado(s) rapido(s). Pulsa uno o usa Enter para abrir la primera ficha.`
-                  : "Empieza a escribir y abre la ficha al instante."
-              }
-            </p>
-            <div class="chip-row">
-              <span class="small-chip">Censo: ${state.associates.length}</span>
-              <span class="small-chip">Filtrados: ${filteredCollections.associates.length}</span>
-            </div>
-            <div class="associate-search-results">
-                ${
-                  String(associateFilters.query || "").trim()
-                    ? quickAssociateMatches.length
-                      ? quickAssociateMatches
-                          .map(
-                            (associate) => `
-                            <button class="ghost-button associate-search-result" type="button" data-action="select-associate" data-associate-id="${associate.id}">
-                              <strong>#${escapeHtml(String(associate.associateNumber || "-"))} ${escapeHtml(getAssociateFullName(associate))}</strong>
-                              <span>${escapeHtml(
-                                [
-                                  associate.service || "Sin servicio",
-                                  associate.status || "Sin estado",
-                                  getAssociateLegacyReviewIssues(associate).length
-                                    ? getAssociateLegacyReviewIssues(associate).join(" | ")
-                                    : associate.email || associate.phone || "Sin detalle"
-                                ].join(" • ")
-                              )}</span>
-                            </button>
-                          `
-                          )
-                          .join("")
-                      : `<p class="status-note warning">No hay socios que coincidan con esa busqueda.</p>`
-                    : `<p class="muted">Busca por nombre, numero, email, telefono, DNI o servicio.</p>`
-                }
-            </div>
-          </div>
-        </div>
-      </div>
 
       <div class="chip-row">
         ${
@@ -10155,6 +10290,10 @@ function renderCampusGroupsSection() {
       </div>
 
       ${!state.campusGroups.length ? '<div class="empty-state">No tienes grupos internos disponibles.</div>' : ""}
+      ${selectedGroup && selectedModule && !isMemberPreviewSession() && !editable &&
+        (session?.role === "instructor" || state.courses.some(canManageCourseAcademic)) ? `<div data-instructor-group-upload data-group-id="${escapeHtml(selectedGroup.id)}" data-module-id="${escapeHtml(selectedModule.id)}">
+          <label>Título<input type="text" maxlength="200"></label><label>Documento<input type="file"></label>
+          <button type="button" class="primary-button" data-action="instructor-group-upload">Subir documento al subgrupo</button></div>` : ""}
 
       <div class="group-selector-grid">
         ${state.campusGroups
@@ -10609,7 +10748,7 @@ function renderCourses() {
   const showCourseSection = (section) => (coursesSectionMode === "all" ? "catalog" : coursesSectionMode) === section;
   return `
     <div class="panel-stack courses-area">
-      ${session?.role === "instructor" ? `<section class="academic-assigned"><h3>Cursos que imparto</h3><div class="chip-row">${state.courses.filter(canManageCourseAcademic).map(course => `<button class="ghost-button" type="button" data-action="open-course-academic" data-course-id="${escapeHtml(course.id)}">${escapeHtml(course.title)} · Asistencia y certificación</button>`).join("") || `<p class="muted">Sin cursos asignados.</p>`}</div>${canManageCourseAcademic(selectedCourse) && academicRoster?.course?.id === selectedCourse?.id ? renderOperations(selectedCourse) : ""}</section>` : ""}
+      ${!isAdminView() && state.courses.some(canManageCourseAcademic) ? `<section class="academic-assigned"><h3>Mis cursos como instructor</h3><div class="chip-row">${state.courses.filter(canManageCourseAcademic).map(course => `<button class="ghost-button" type="button" data-action="open-course-academic" data-course-id="${escapeHtml(course.id)}">${escapeHtml(course.title)} · Asistencia y certificación</button>`).join("")}</div>${canManageCourseAcademic(selectedCourse) && academicRoster?.course?.id === selectedCourse?.id ? renderOperations(selectedCourse) : ""}</section>` : ""}
       <div class="panel-header courses-page-header">
         <div>
           <p class="eyebrow">Campus</p>
@@ -10853,8 +10992,8 @@ function renderCourseCatalog(memberBuckets = null) {
 }
 
 function canManageCourseAcademic(course) {
-  return isAdminView() || (session?.role === "instructor" && Boolean(session.associateId) &&
-    (course?.instructorAssociateIds || []).includes(session.associateId));
+  return Boolean(course) && (isAdminView() || (!isMemberPreviewSession() && ["member", "instructor", "admin"].includes(session?.role) && Boolean(session.associateId) &&
+    (course.instructorAssociateIds || []).includes(session.associateId)));
 }
 
 async function loadCourseAcademicRoster(courseId) {
@@ -10867,6 +11006,11 @@ async function loadCourseAcademicRoster(courseId) {
     throw new Error(payload.error || "No se pudo cargar el alumnado");
   }
   academicRoster = { ...payload, accountId: session.accountId };
+  const teachingResponse = await fetch("/api/courses/" + encodeURIComponent(courseId) + "/teaching", { cache: "no-store" });
+  const teaching = await readJsonResponse(teachingResponse, "No se pudo cargar el contenido docente");
+  if (session !== identity) return;
+  if (!teachingResponse.ok) throw new Error(teaching.error || "No se pudo cargar el contenido docente");
+  academicRoster.teaching = teaching;
 }
 
 async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
@@ -10889,7 +11033,9 @@ async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
     if (!response.ok || payload.ok === false) throw new Error(payload.error || "Accion rechazada");
     confirmed = true;
     // Keep roster data outside /api/state. A confirmed mutation is never resubmitted by a refresh.
-    academicRoster = { ...payload, accountId: session.accountId };
+    const teaching = academicRoster?.accountId === session.accountId && academicRoster?.course?.id === courseId
+      ? academicRoster.teaching : undefined;
+    academicRoster = { ...payload, accountId: session.accountId, teaching };
     // Retain the authoritative admin course even if the subsequent refresh cannot reach the server.
     if (identity.role === "admin" && payload.course?.id === courseId) {
       Object.assign(course, payload.course);
@@ -10899,6 +11045,9 @@ async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
     if (session !== identity) return;
     applySessionToState();
     syncStatus = payload.message || "Seguimiento guardado";
+    if (canManageCourseAcademic(state.courses.find(item => item.id === courseId))) {
+      state.selectedCourseId = courseId;
+    }
     showToast(syncStatus, payload.blocked?.length ? "info" : "success");
   } catch (error) {
     if (session === identity) {
@@ -10950,7 +11099,84 @@ function renderOperations(course) {
     }).join("") + '</div>' +
     (!students.length ? '<p class="empty-state">' + (loaded ? 'No hay inscritos confirmados.' : 'Actualiza el alumnado para consultar los inscritos.') + '</p>' : '') +
     '<p class="muted">Lista de espera: ' + Number(waitingCount) + '. Sin acciones académicas.</p>' +
-    (!isAdminView() && course.journeyTypeId ? renderJourneyHistoryForCourse(course) : '') + '</section>';
+    (!isAdminView() && course.journeyTypeId ? renderJourneyHistoryForCourse(course) : '') +
+    (loaded ? renderTeachingContent(course, academicRoster.teaching) : '') + '</section>';
+}
+
+function renderTeachingContent(course, teaching) {
+  if (!teaching) return "";
+  const id = escapeHtml(course.id);
+  return `<section id="courseTeachingContent" data-course-id="${id}">
+    <h3>Documentación del curso</h3>
+    <div class="panel-stack">${teaching.resources.map(resource => `<div class="field-grid" data-teaching-resource="${escapeHtml(resource.id)}">
+      <label>Título<input data-teaching-title value="${escapeHtml(resource.label)}"></label>
+      <label>Descripción<input data-teaching-description value="${escapeHtml(resource.description || "")}"></label>
+      ${resource.hasAttachment ? `<a class="mini-button" href="/api/courses/${encodeURIComponent(course.id)}/teaching/resources/${encodeURIComponent(resource.id)}">Descargar documento</a>` : ""}
+      <div class="chip-row"><button type="button" class="mini-button" data-action="teaching-edit" data-resource-id="${escapeHtml(resource.id)}">Guardar</button>
+      <button type="button" class="mini-button" data-action="teaching-remove" data-resource-id="${escapeHtml(resource.id)}">Eliminar</button></div></div>`).join("")}</div>
+    <div class="field-grid"><label>Título<input id="teachingNewTitle" maxlength="200"></label>
+    <label>Archivo<input id="teachingNewFile" type="file"></label></div>
+    <button type="button" class="primary-button" data-action="teaching-upload">Subir documento</button>
+    <h3>Test del curso</h3>
+    <details><summary>Preguntas (${teaching.questionIds.length} seleccionadas)</summary>
+      <div style="max-height:320px;overflow:auto;overflow-wrap:anywhere">${teaching.questions.map(question => `<label class="checkbox-row"><input type="checkbox" data-teaching-question value="${escapeHtml(question.id)}" ${teaching.questionIds.includes(question.id) ? "checked" : ""}>${escapeHtml(question.prompt)}</label>`).join("")}</div>
+    </details>
+    <label class="checkbox-row"><input id="teachingPublished" type="checkbox" ${teaching.published ? "checked" : ""}>Publicado</label>
+    <button type="button" class="primary-button" data-action="teaching-test">Guardar test</button>
+    <h3>Resultados</h3>
+    ${teaching.results.map(result => `<p>${escapeHtml(result.name)}: ${escapeHtml(String(result.score ?? ""))} / ${escapeHtml(String(result.total ?? ""))}</p>`).join("") || '<p class="muted">Sin resultados.</p>'}
+  </section>`;
+}
+
+async function saveTeachingContent(button) {
+  const panel = button.closest("#courseTeachingContent");
+  const course = state.courses.find(item => item.id === panel?.dataset.courseId);
+  if (!course || !canManageCourseAcademic(course) || panel.dataset.busy === "true" || !academicRoster?.teaching) return;
+  const identity = session;
+  const payload = { version: academicRoster.teaching.version };
+  panel.dataset.busy = "true";
+  const buttons = [...panel.querySelectorAll("button")];
+  buttons.forEach(item => { item.disabled = true; });
+  try {
+    const action = button.dataset.action;
+    if (action === "teaching-test") {
+      Object.assign(payload, { action: "test", published: panel.querySelector("#teachingPublished").checked,
+        questionIds: [...panel.querySelectorAll("[data-teaching-question]:checked")].map(input => input.value) });
+    } else if (action === "teaching-remove") {
+      if (!window.confirm("¿Eliminar este recurso del curso?")) return;
+      Object.assign(payload, { action: "remove-resource", id: button.dataset.resourceId });
+    } else if (action === "teaching-edit") {
+      const row = button.closest("[data-teaching-resource]");
+      Object.assign(payload, { action: "resource", id: button.dataset.resourceId,
+        title: row.querySelector("[data-teaching-title]").value, description: row.querySelector("[data-teaching-description]").value });
+    } else if (action === "teaching-upload") {
+      const file = panel.querySelector("#teachingNewFile").files[0];
+      if (!file || !file.size || file.size > 20_000_000) throw new Error("Selecciona un archivo de hasta 20 MB");
+      const contentBase64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
+        reader.onload = () => resolve(String(reader.result).split(",")[1]);
+        reader.readAsDataURL(file);
+      });
+      Object.assign(payload, { action: "resource", title: panel.querySelector("#teachingNewTitle").value || file.name,
+        attachment: { name: file.name, contentBase64 } });
+    } else return;
+    if (identity !== session) return;
+    const response = await fetch(`/api/courses/${encodeURIComponent(course.id)}/teaching`, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const result = await readJsonResponse(response, "No se pudo guardar");
+    if (identity !== session) return;
+    if (!response.ok) throw new Error(result.error || "No se pudo guardar");
+    academicRoster.teaching = result;
+    syncStatus = "Contenido docente guardado";
+    render();
+  } catch (error) {
+    if (identity === session) showToast(error.message, "error");
+  } finally {
+    panel.dataset.busy = "false";
+    buttons.forEach(item => { item.disabled = false; });
+  }
 }
 
 function renderMemberOperationCard(course) {
@@ -14235,6 +14461,11 @@ function renderCourseWorkbench(course) {
           </div>
         </details>
         <p class="muted">Organiza el curso por tareas: <strong>Ficha</strong> para los datos generales, <strong>Alumnado</strong> para plazas e inscripciones y <strong>${isPracticalCourse ? "Diploma" : "Certificado"}</strong> para el cierre. El contenido y las sesiones se gestionan en sus propias pestañas.</p>
+        <div class="course-admin-quick-access">
+          <button class="primary-button" type="button" data-action="set-course-workbench-mode" data-mode="students" data-scroll-target="courseStudentsLedger">
+            Inscripciones y pagos · Bajas y devoluciones
+          </button>
+        </div>
         <div class="workbench-tabs">
           ${workbenchTabs
             .map(
@@ -14596,14 +14827,42 @@ function renderCourseWorkbench(course) {
           </div>
           <div class="mail-card" id="courseStudentsLedger">
             <h4>Inscripciones y pagos</h4>
+            ${(() => {
+              // Match the finance ledger's stored-amount fallback and cash-flow rules.
+              const financialRows = enrollmentSubmissions.map((item) => {
+                const member = (state.members || []).find((entry) => entry.id === item.memberId);
+                const associate = (state.associates || []).some((entry) =>
+                  (member?.associateId && entry.id === member.associateId) ||
+                  entry.linkedMemberId === item.memberId);
+                const participantType = ["member", "external"].includes(item.participantType)
+                  ? item.participantType : associate ? "member" : "external";
+                const fee = Number(participantType === "member"
+                  ? course.memberEnrollmentFee ?? course.enrollmentFee ?? 0
+                  : course.nonMemberEnrollmentFee ?? course.enrollmentFee ?? 0);
+                const amount = Object.prototype.hasOwnProperty.call(item, "amount") &&
+                  Number.isFinite(Number(item.amount)) ? Number(item.amount) : fee;
+                const paidAmount = amount > 0 && item.paymentStatus === "validated" ? amount : 0;
+                const refundAmount = Number(item.refund?.amount);
+                const validRefund = Number.isFinite(refundAmount) && refundAmount >= 0 ? refundAmount : 0;
+                return {
+                  paidAmount,
+                  refundedAmount: item.refund?.status === "completed" ? Math.min(validRefund, paidAmount) : 0,
+                  pendingRefund: item.refund?.status === "pending" ? validRefund : 0
+                };
+              });
+              const paid = financialRows.reduce((sum, item) => sum + item.paidAmount, 0);
+              const returned = financialRows.reduce((sum, item) => sum + item.refundedAmount, 0);
+              const pending = financialRows.reduce((sum, item) => sum + item.pendingRefund, 0);
+              return `<p class="muted">Cobrado: <strong>${paid.toFixed(2)} €</strong> · Devoluciones realizadas: <strong>${returned.toFixed(2)} €</strong> · Pendientes: <strong>${pending.toFixed(2)} €</strong> · Saldo neto: <strong>${(paid - returned).toFixed(2)} €</strong></p>`;
+            })()}
             ${
               enrollmentSubmissions.length
                 ? `
-                  <div class="table-card">
+                  <div class="table-card course-ledger-table" role="region" aria-label="Inscripciones, pagos, bajas y devoluciones" tabindex="0">
                     <table>
                       <thead>
                         <tr>
-                          <th>Alumno</th>
+                          <th scope="col">Alumno</th>
                           <th>Estado</th>
                           <th>Importe</th>
                           <th>Metodo</th>
@@ -14626,9 +14885,21 @@ function renderCourseWorkbench(course) {
                                 <td>${escapeHtml(submission.note || "-")}</td>
                                 <td>
                                   <div class="chip-row">
-                                    <button class="mini-button" type="button" data-action="set-enrollment-submission-status" data-course-id="${course.id}" data-submission-id="${submission.id}" data-status="confirmed">Validar</button>
+                                    ${submission.status === "cancelled"
+                                      ? `<span class="small-chip">Baja registrada</span>${submission.refund?.status === "pending"
+                                        ? `<button class="mini-button" type="button" data-action="confirm-course-refund" data-course-id="${course.id}" data-submission-id="${submission.id}">Confirmar devolución (${Number(submission.refund.amount).toFixed(2)} €)</button>`
+                                        : submission.refund?.status === "completed"
+                                          ? `<span class="small-chip">Devueltos ${Number(submission.refund.amount).toFixed(2)} €</span>`
+                                          : ""}`
+                                      : submission.status === "rejected" ? `<span class="small-chip">Solicitud rechazada</span>` : `<button class="mini-button" type="button" data-action="set-enrollment-submission-status" data-course-id="${course.id}" data-submission-id="${submission.id}" data-status="confirmed">Validar</button>
                                     <button class="mini-button" type="button" data-action="set-enrollment-submission-status" data-course-id="${course.id}" data-submission-id="${submission.id}" data-status="pending-proof">Pedir justificante</button>
-                                    <button class="mini-button" type="button" data-action="set-enrollment-submission-status" data-course-id="${course.id}" data-submission-id="${submission.id}" data-status="rejected">Rechazar</button>
+                                    <details class="course-ledger-risk-actions">
+                                      <summary>Otras acciones</summary>
+                                      <div class="chip-row">
+                                        <button class="mini-button" type="button" data-action="cancel-course-enrollment" data-course-id="${course.id}" data-submission-id="${submission.id}">Dar de baja</button>
+                                        <button class="mini-button" type="button" data-action="set-enrollment-submission-status" data-course-id="${course.id}" data-submission-id="${submission.id}" data-status="rejected">Rechazar</button>
+                                      </div>
+                                    </details>`}
                                   </div>
                                 </td>
                               </tr>
@@ -15681,7 +15952,7 @@ function renderCourseCard(course, role) {
   const currentMemberId = state.selectedMemberId;
   const isEnrolled = currentMemberId && course.enrolledIds.includes(currentMemberId);
   const isWaiting = currentMemberId && course.waitingIds.includes(currentMemberId);
-  const certificateSubmission = (course.enrollmentSubmissions || []).find((item) => item.memberId === currentMemberId);
+  const certificateSubmission = getCourseEnrollmentSubmission(course, currentMemberId);
   const certificateMember = (state.members || []).find((item) => item.id === currentMemberId);
   const certificateIsAssociate = (state.associates || []).some((associate) =>
     (certificateMember?.associateId && associate.id === certificateMember.associateId) ||
@@ -18234,7 +18505,7 @@ function getCourseFeedbackResponse(course, memberId) {
 }
 
 function getCourseEnrollmentSubmission(course, memberId) {
-  return (course.enrollmentSubmissions || []).find((submission) => submission.memberId === memberId) || null;
+  return (course.enrollmentSubmissions || []).find((submission) => submission.memberId === memberId && !["cancelled", "rejected"].includes(submission.status)) || null;
 }
 
 function getEnrollmentSubmissionStatusLabel(status) {
@@ -18249,6 +18520,8 @@ function getEnrollmentSubmissionStatusLabel(status) {
       return "En lista de espera";
     case "rejected":
       return "Rechazada";
+    case "cancelled":
+      return "Baja registrada";
     default:
       return status || "Pendiente";
   }

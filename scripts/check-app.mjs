@@ -4,6 +4,8 @@ import { spawnSync } from "node:child_process";
 const syntaxFiles = [
   "public/membership-fee-policy.js",
   "server/fixture-account-policy.js",
+  "server/course-permissions.js",
+  "server/course-teaching.js",
   "server/mail-delivery.js",
   "server/onboarding-state.js",
   "public/enrollment-time.js",
@@ -113,7 +115,8 @@ const extraCheckScripts = [
   "scripts/check-instructor-eligibility.mjs",
   "scripts/check-instructor-picker.mjs",
   "scripts/check-form-save-recovery.mjs",
-  "scripts/check-intensive-days.mjs"
+  "scripts/check-intensive-days.mjs",
+  "scripts/check-v14-mobile-navigation.mjs"
 ];
 const associateActionContracts = [
   "approve-associate",

@@ -32,3 +32,7 @@
 - QA aislado sigue desplegado desde `feature/course-certificates-member-price` en c9f43b5: no valida el cambio.
 - PR #357 sigue en borrador; no fusionar. Riesgo bajo, rollback: revertir commit 12f72a2. Siguiente paso: reconciliar rama divergente y ejecutar pruebas reales con datos sintéticos.
 - Sin cambios en producción, FIREZONE ni Railway. Consumo medido: no disponible.
+
+## 2026-12-01 · Reconciliación #357
+- Base main dfa2d390; se conservan íntegros los cambios de contabilidad y concurrencia. Se trasladan únicamente códigos de error, cabecera privada y pruebas sintéticas.
+- Pruebas ejecutables: NOT RUN en el momento de preparar el commit. Pendiente CI y QA Safari. Sin producción ni FIREZONE.

@@ -4272,9 +4272,9 @@ function getPreviewCertificateRecord(state, courseId, memberId) {
   return {
     course,
     member,
-    code: buildDiplomaCode(course, member),
-    registryNumber: buildRegistryNumber(course, member),
-    preview: !(course.diplomaReady || []).includes(memberId)
+    code: "SIN VALIDEZ",
+    registryNumber: "VISTA PREVIA",
+    preview: true
   };
 }
 
@@ -6593,6 +6593,12 @@ const server = http.createServer(async (req, res) => {
       for (const course of state.courses || []) {
         const current = (latestQuestionState.courses || []).find(c => c.id === course.id);
         course.instructorAssociateIds = current ? [...(current.instructorAssociateIds || [])] : [];
+        if (current?.teachingRevision && course.teachingRevision !== current.teachingRevision) {
+          for (const key of ["resources", "sharedTestQuestionIds", "sharedTestPublished", "teachingRevision"]) course[key] = structuredClone(current[key]);
+        } else if (current?.teachingRevision && require("./server/course-teaching").teachingVersion(course) !==
+            require("./server/course-teaching").teachingVersion(current)) {
+          course.teachingRevision = current.teachingRevision + 1;
+        }
         // The course API owns explicit deadlines; old whole-state forms must not reopen enrollment.
         if (current) course.enrollmentClosesAt = current.enrollmentClosesAt || "";
         EnrollmentTime.validateCourseWindow(course, current);
@@ -7025,6 +7031,38 @@ const server = http.createServer(async (req, res) => {
   }
 
   const campusGroupSaveMatch = requestUrl.pathname.match(/^\/api\/campus-groups\/([^/]+)$/);
+  const campusGroupContributionMatch = requestUrl.pathname.match(/^\/api\/campus-groups\/([^/]+)\/documents$/);
+  if (campusGroupContributionMatch && req.method === "POST") {
+    if (!requireAuthenticatedAccount(req, res, readState())) return;
+    try {
+      const payload = await readJsonBody(req, 28_000_000);
+      const state = readState();
+      const account = requireAuthenticatedAccount(req, res, state);
+      if (!account) return;
+      const group = findCampusGroupById(state.campusGroups || [], decodeURIComponent(campusGroupContributionMatch[1]));
+      const teacher = account.role === "admin" || account.role === "instructor" ||
+        state.courses.some(course => canManageCourseAcademic(account, course));
+      if (!teacher || !canAccessCampusGroup(state, account, group)) return sendJson(res, 403, { error: "No tienes permiso para aportar documentos a este grupo" });
+      const module = (group.modules || []).find(item => item.id === payload.moduleId);
+      if (!module) return sendJson(res, 404, { error: "Subgrupo no encontrado" });
+      const encoded = String(payload.attachment?.contentBase64 || "");
+      const bytes = Buffer.from(encoded, "base64");
+      const title = String(payload.title || "").trim();
+      if (!title || title.length > 200 || !bytes.length || bytes.length > 20_000_000 || bytes.toString("base64") !== encoded) {
+        return sendJson(res, 400, { error: "Indica titulo y archivo valido de hasta 20 MB" });
+      }
+      const attachment = { name: String(payload.attachment.name || "documento").slice(0, 200), type: "application/octet-stream", size: bytes.length, contentBase64: encoded };
+      if (!/\.(pdf|png|jpe?g|txt|docx?|xlsx?|pptx?|zip)$/i.test(attachment.name)) {
+        return sendJson(res, 400, { error: "Formato no permitido. Usa PDF, imagen, texto, Office o ZIP." });
+      }
+      const entry = { id: `document-${require("node:crypto").randomUUID()}`, title, note: "", url: "", attachment };
+      module.documents = [...(module.documents || []), entry];
+      group.documents = group.modules.flatMap(item => item.documents || []);
+      group.contentRevision = Number(group.contentRevision || 0) + 1;
+      writeState(state);
+      return sendJson(res, 201, { ok: true, id: entry.id });
+    } catch (error) { return sendJsonError(res, error, "No se pudo subir el documento al grupo"); }
+  }
   if (campusGroupSaveMatch && req.method === "PUT") {
     if (!requireAdminAccount(req, res, readState())) return;
     try {
@@ -8896,7 +8934,9 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         });
       }
 
-      if ((course.enrolledIds || []).includes(member.id) || (course.waitingIds || []).includes(member.id)) {
+      if ((course.enrolledIds || []).includes(member.id) || (course.waitingIds || []).includes(member.id) ||
+          (course.enrollmentSubmissions || []).some(item => item.memberId === member.id &&
+            !["cancelled", "rejected"].includes(item.status))) {
         return sendJson(res, 200, { ok: true, message: "Ya estabas registrado en este curso" });
       }
 
@@ -8913,9 +8953,11 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       }
 
       course.enrollmentSubmissions = [
-        ...(course.enrollmentSubmissions || []).filter((item) => item.memberId !== member.id),
+        // Preserve cancelled/rejected history for treasury and audit; only
+        // remove obsolete active duplicates (guarded against above).
+        ...(course.enrollmentSubmissions || []),
         {
-          id: `enrollment-${Date.now()}`,
+          id: `enrollment-${randomUUID()}`,
           memberId: member.id,
           submittedAt: new Date().toISOString(),
           status: (course.enrolledIds || []).includes(member.id)
@@ -8972,7 +9014,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         return sendJson(res, 404, { ok: false, error: "Curso o persona no encontrada" });
       }
 
-      const submission = (course.enrollmentSubmissions || []).find((item) => item.memberId === member.id);
+      const submission = (course.enrollmentSubmissions || []).find((item) => item.memberId === member.id && !["cancelled", "rejected"].includes(item.status));
       if (!submission) {
         return sendJson(res, 404, { ok: false, error: "No tienes una solicitud abierta en este curso" });
       }
@@ -9032,7 +9074,9 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       appendActivity(state, "admin", account.name, `Ha creado el curso ${course.title}`);
       const summary = await runCourseAcademicAutomation(state, "Creacion de curso");
       writeState(state);
-      return sendJson(res, 201, { ok: true, message: "Curso creado y guardado", course, summary });
+      return sendJson(res, 201, { ok: true, message: "Curso creado y guardado", course: {
+        ...course, resources: (course.resources || []).map(({ attachment, ...resource }) => resource)
+      }, summary });
     } catch (error) {
       return sendJsonError(res, error, "No se pudo crear el curso");
     } finally {
@@ -9060,8 +9104,17 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       }
 
       const previousCourse = state.courses[courseIndex];
+      const source = payload?.course || payload;
+      if (previousCourse.teachingRevision && ["resources", "sharedTestQuestionIds", "sharedTestPublished"].some(key => Object.hasOwn(source, key)) &&
+          source.teachingRevision !== previousCourse.teachingRevision) {
+        return sendJson(res, 409, { ok: false, error: "El contenido docente ha cambiado. Actualiza el curso antes de guardar." });
+      }
       const issuedDiplomas = [...(previousCourse.diplomaReady || [])];
       const course = { ...normalizeCourseMutationPayload(payload, previousCourse), ...JourneyParticipation.classifyJourney(payload?.course || payload, previousCourse), ...courseInstructorConfig(state, payload, previousCourse), ...courseTestConfig(state, payload, previousCourse) };
+      if (previousCourse.teachingRevision && require("./server/course-teaching").teachingVersion(course) !==
+          require("./server/course-teaching").teachingVersion(previousCourse)) {
+        course.teachingRevision = previousCourse.teachingRevision + 1;
+      }
       releaseInstructors = reserveInstructorAssignments(course.instructorAssociateIds, previousCourse.instructorAssociateIds || []);
       state.courses[courseIndex] = course;
       state.selectedCourseId = course.id;
@@ -9070,7 +9123,9 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       const summary = await runCourseAcademicAutomation(state, "Actualizacion de curso");
       course.diplomaReady = mergeDiplomaReadyIds(issuedDiplomas, course.diplomaReady);
       writeState(state);
-      return sendJson(res, 200, { ok: true, message: "Curso actualizado", course, summary });
+      return sendJson(res, 200, { ok: true, message: "Curso actualizado", course: {
+        ...course, resources: (course.resources || []).map(({ attachment, ...resource }) => resource)
+      }, summary });
     } catch (error) {
       return sendJsonError(res, error, "No se pudo actualizar el curso");
     } finally {
@@ -9101,7 +9156,17 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         return sendJson(res, 404, { ok: false, error: "Solicitud no encontrada" });
       }
 
+      if (["cancelled", "rejected"].includes(submission.status)) {
+        return sendJson(res, 409, { ok: false, error: "Una inscripción cerrada no se puede reactivar desde revisión. Debe tramitarse una nueva inscripción." });
+      }
+      if ((course.enrollmentSubmissions || []).some(item => item.id !== submission.id &&
+          item.memberId === submission.memberId && !["cancelled", "rejected"].includes(item.status))) {
+        return sendJson(res, 409, { ok: false, error: "Hay otra inscripción activa para este alumno. Revisa el historial antes de modificar el estado." });
+      }
       const nextStatus = String(payload.status || "").trim() || "confirmed";
+      if (!["confirmed", "pending-proof", "rejected"].includes(nextStatus)) {
+        return sendJson(res, 400, { ok: false, error: "Estado de revisión no permitido" });
+      }
       submission.status = nextStatus;
       submission.reviewedAt = new Date().toISOString();
       submission.reviewedBy = account.name;
@@ -9160,6 +9225,91 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
     }
   }
 
+  // Baja administrativa: conserva el pago original y no ejecuta transferencias.
+  const cancellationMatch = requestUrl.pathname.match(/^\/api\/courses\/([^/]+)\/enrollment-submissions\/([^/]+)\/cancel$/);
+  if (cancellationMatch && req.method === "POST") {
+    try {
+      const authState = readState();
+      const authenticated = requireAdminAccount(req, res, authState);
+      if (!authenticated) return;
+      const payload = await readJsonBodyOrDefault(req);
+      // Body parsing yields: reload state and recheck authorization before mutating.
+      const state = readState();
+      const account = requireAdminAccount(req, res, state);
+      if (!account) return;
+      const course = (state.courses || []).find(item => item.id === decodeURIComponent(cancellationMatch[1]));
+      if (!course) return sendJson(res, 404, { ok: false, error: "Curso no encontrado" });
+      const submission = (course.enrollmentSubmissions || []).find(item => item.id === decodeURIComponent(cancellationMatch[2]));
+      if (!submission) return sendJson(res, 404, { ok: false, error: "Inscripción no encontrada" });
+      if (["cancelled", "rejected"].includes(submission.status)) return sendJson(res, 409, { ok: false, error: "La inscripción ya está cancelada o rechazada" });
+      if ((course.enrollmentSubmissions || []).some(item => item.id !== submission.id && item.memberId === submission.memberId && !["cancelled", "rejected"].includes(item.status))) {
+        return sendJson(res, 409, { ok: false, error: "Existe otra inscripción activa para este alumno; revisa el historial antes de tramitar la baja" });
+      }
+      const reason = String(payload.reason || "").trim();
+      if (!reason || reason.length > 500) return sendJson(res, 400, { ok: false, error: "Indica un motivo de baja (máximo 500 caracteres)" });
+      // Match treasury's effective payment calculation, including historical fee records.
+      const financeRow = require("./server/course-finance").buildFinanceRow(state, course, submission);
+      const paid = financeRow.paidAmount;
+      if (!Number.isFinite(paid) || paid < 0) return sendJson(res, 409, { ok: false, error: "Importe de pago no válido" });
+      const refundAmount = Number(payload.refundAmount ?? 0);
+      if (!Number.isFinite(refundAmount) || refundAmount < 0 || refundAmount > paid || Math.abs(refundAmount * 100 - Math.round(refundAmount * 100)) > 1e-7) {
+        return sendJson(res, 400, { ok: false, error: "La devolución debe estar entre 0 y el importe validado" });
+      }
+      const now = new Date().toISOString();
+      submission.status = "cancelled";
+      submission.cancelledAt = now;
+      submission.cancelledBy = account.name;
+      submission.cancellationReason = reason;
+      submission.refund = { amount: refundAmount, status: refundAmount ? "pending" : "none", createdAt: now, createdBy: account.name };
+      course.enrolledIds = (course.enrolledIds || []).filter(id => id !== submission.memberId);
+      course.waitingIds = (course.waitingIds || []).filter(id => id !== submission.memberId);
+      appendActivity(state, "admin", account.name, `Baja en ${course.title}: inscripción ${submission.id}; devolución pendiente ${refundAmount} EUR. Motivo: ${reason}`);
+      require("./server/audit-log").appendAuditEvent(state, {
+        account, module: "course-finance", entityType: "course-enrollment",
+        entityId: submission.id, entityLabel: course.title,
+        action: "cancel-enrollment",
+        before: { status: "active", paidAmount: paid },
+        after: { status: "cancelled", refundAmount, refundStatus: submission.refund.status, reason }
+      });
+      writeState(state);
+      return sendJson(res, 200, { ok: true, message: "Baja registrada y plaza liberada", refund: submission.refund });
+    } catch (error) {
+      return sendJsonError(res, error, "No se pudo registrar la baja");
+    }
+  }
+
+  const refundConfirmationMatch = requestUrl.pathname.match(/^\/api\/courses\/([^/]+)\/enrollment-submissions\/([^/]+)\/refund-confirm$/);
+  if (refundConfirmationMatch && req.method === "POST") {
+    try {
+      const state = readState();
+      const account = requireAdminAccount(req, res, state);
+      if (!account) return;
+      const course = (state.courses || []).find(item => item.id === decodeURIComponent(refundConfirmationMatch[1]));
+      if (!course) return sendJson(res, 404, { ok: false, error: "Curso no encontrado" });
+      const submission = (course.enrollmentSubmissions || []).find(item => item.id === decodeURIComponent(refundConfirmationMatch[2]));
+      if (!submission) return sendJson(res, 404, { ok: false, error: "Inscripción no encontrada" });
+      if (submission.status !== "cancelled" || submission.refund?.status !== "pending" ||
+          !(Number(submission.refund.amount) > 0)) {
+        return sendJson(res, 409, { ok: false, error: "No existe una devolución pendiente para confirmar" });
+      }
+      submission.refund.status = "completed";
+      submission.refund.completedAt = new Date().toISOString();
+      submission.refund.completedBy = account.name;
+      appendActivity(state, "admin", account.name, `Devolución completada: ${submission.refund.amount} EUR de la inscripción ${submission.id} en ${course.title}`);
+      require("./server/audit-log").appendAuditEvent(state, {
+        account, module: "course-finance", entityType: "course-refund",
+        entityId: submission.id, entityLabel: course.title,
+        action: "complete-refund",
+        before: { refundStatus: "pending", refundAmount: submission.refund.amount },
+        after: { refundStatus: "completed", refundAmount: submission.refund.amount, completedAt: submission.refund.completedAt }
+      });
+      writeState(state);
+      return sendJson(res, 200, { ok: true, message: "Devolución registrada como realizada", refund: submission.refund });
+    } catch (error) {
+      return sendJsonError(res, error, "No se pudo confirmar la devolución");
+    }
+  }
+
   const academicRoute = requestUrl.pathname.match(/^\/api\/courses\/([^/]+)(?:\/members\/([^/]+))?\/(academic|close)$/);
   if (academicRoute && ((academicRoute[3] === "academic" && ["GET", "PATCH"].includes(req.method)) ||
       (academicRoute[3] === "close" && req.method === "POST"))) {
@@ -9215,7 +9365,9 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         : "Cierre academico validado";
       return sendJson(res, 200, {
         ...buildCourseAcademicRoster(state, course), message,
-        ...(account.role === "admin" ? { course, activityLog: state.activityLog } : {}),
+        ...(account.role === "admin" ? { course: {
+          ...course, resources: (course.resources || []).map(({ attachment, ...resource }) => resource)
+        }, activityLog: state.activityLog } : {}),
         memberId: memberId || undefined, changes, blocked, blockers: [],
         updatedMemberIds: ids, generated: memberId ? (course.diplomaReady || []).includes(memberId) : undefined,
         generatedCount: (course.diplomaReady || []).length, summary: null
@@ -9314,7 +9466,9 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         : sampleMember
           ? `Todavia no hay diplomas listos en ${course.title}. Por ejemplo, ${sampleMember.name} tiene pendiente: ${sampleBlockers.join(", ")}`
           : `Todavia no hay diplomas listos en ${course.title}. Revisa asistencia, evaluacion, contenido, valoracion y DNI/NIE.`;
-      return sendJson(res, 200, { ok: true, message, course, generatedCount, summary });
+      return sendJson(res, 200, { ok: true, message, course: {
+        ...course, resources: (course.resources || []).map(({ attachment, ...resource }) => resource)
+      }, generatedCount, summary });
     } catch (error) {
       return sendJsonError(res, error, "No se pudieron actualizar los diplomas");
     }
@@ -9720,25 +9874,38 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
   if (diplomaMatch && req.method === "GET") {
     const courseId = diplomaMatch[1];
     const memberId = diplomaMatch[2];
-    const state = readState();
-    const account = requireAuthenticatedAccount(req, res, state);
-    if (!account) {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+
+    try {
+      const state = readState();
+      const account = getAuthenticatedAccount(req, state);
+      if (!account) {
+        res.writeHead(401, { "Content-Type": "text/html; charset=utf-8" });
+        res.end('<!doctype html><html lang="es"><meta charset="utf-8"><title>Vuelve a iniciar sesión</title><main><h1>Vuelve a iniciar sesión</h1><p>Inicia sesión en el portal para volver a abrir el certificado.</p><a href="/" target="_top">Ir al Portal Socios</a></main></html>');
+        return;
+      }
+      if (!canAccessDiplomaRecord(state, account, courseId, memberId)) {
+        res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("No tienes acceso a este diploma.");
+        return;
+      }
+      const html = renderDiplomaHtml(state, courseId, memberId);
+      if (!html) {
+        res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+        res.end("Diploma no encontrado.");
+        return;
+      }
+
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(html);
+      return;
+    } catch (error) {
+      console.error("Error al mostrar el certificado guardado:", error);
+      res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("No se pudo mostrar el certificado. Vuelve a abrir la vista previa.");
       return;
     }
-    if (!canAccessDiplomaRecord(state, account, courseId, memberId)) {
-      return sendJson(res, 403, { ok: false, error: "No tienes acceso a este diploma" });
-    }
-    const html = renderDiplomaHtml(state, courseId, memberId);
-
-    if (!html) {
-      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end("Diploma no encontrado");
-      return;
-    }
-
-    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    res.end(html);
-    return;
   }
 
   if (requestUrl.pathname === "/api/verify" && req.method === "GET") {
@@ -11337,7 +11504,7 @@ function buildCertificateModel(state, courseId, memberId) {
   }
 
   const { course, member, code, registryNumber } = diploma;
-  const verifyUrl = `/verify.html?code=${encodeURIComponent(code)}`;
+  const verifyUrl = diploma.preview ? "" : `/verify.html?code=${encodeURIComponent(code)}`;
   const city = course.certificateCity || state.settings?.certificateCity || "Madrid";
 
   return {
@@ -11402,7 +11569,7 @@ function buildCertificateDocx(state, courseId, memberId) {
 function renderDiplomaHtml(state, courseId, memberId) {
   const model = buildCertificateModel(state, courseId, memberId);
   if (!model) return null;
-  const verifyUrl = buildAbsoluteCampusUrl(model.verifyUrl);
+  const verifyUrl = model.verifyUrl ? buildAbsoluteCampusUrl(model.verifyUrl) : "";
   const pages = buildDiplomaLayout(model, state.settings || {}, verifyUrl);
   return renderDiplomaPagesHtml(pages, model.certificateTitle, escapeHtml);
 }
@@ -11410,7 +11577,7 @@ function renderDiplomaHtml(state, courseId, memberId) {
 function buildDiplomaPdf(state, courseId, memberId) {
   const model = buildCertificateModel(state, courseId, memberId);
   if (!model) return null;
-  const verifyUrl = buildAbsoluteCampusUrl(model.verifyUrl);
+  const verifyUrl = model.verifyUrl ? buildAbsoluteCampusUrl(model.verifyUrl) : "";
   const pages = buildDiplomaLayout(model, state.settings || {}, verifyUrl);
   return buildPdfDocument(buildDiplomaPdfStreams(pages, escapePdfText), {
     pageWidth: DIPLOMA_PAGE_WIDTH, pageHeight: DIPLOMA_PAGE_HEIGHT,
@@ -13678,8 +13845,7 @@ function normalizeCourseAcademicChanges(payload) {
 }
 
 function canManageCourseAcademic(account, course) {
-  return account?.role === "admin" || (account?.role === "instructor" && Boolean(account.associateId) &&
-    (course?.instructorAssociateIds || []).includes(account.associateId));
+  return require("./server/course-permissions").canManageAssignedCourse(account, course);
 }
 
 function buildCourseAcademicRoster(state, course) {
@@ -13783,7 +13949,10 @@ function normalizeCourseMutationPayload(payload, existingCourse = null) {
     objectives: readArray("objectives"),
     sessions: readArray("sessions"),
     modules: readArray("modules"),
-    resources: readArray("resources"),
+    resources: readArray("resources").map(resource => {
+      const attachment = (fallback.resources || []).find(item => item.id === resource.id)?.attachment;
+      return attachment ? { ...resource, attachment } : resource;
+    }),
     questionBank: readArray("questionBank"),
     materials: readArray("materials"),
     evaluationCriteria: readArray("evaluationCriteria"),
@@ -13945,7 +14114,19 @@ async function runAutomationEngine(state, options = {}) {
     if (!detectOnly && state.settings?.automation?.autoPromoteWaitlist) {
       while (waitingIds.length && enrolledIds.length < course.capacity) {
         const promotedId = waitingIds.shift();
+        // Keep the active enrollment record aligned with actual seat allocation.
+        const promotedSubmission = (course.enrollmentSubmissions || []).find(item =>
+          item.memberId === promotedId && item.status === "waiting");
+        if (!promotedSubmission) {
+          appendActivity(state, "system", "Motor de automatizacion",
+            `Entrada de lista de espera sin inscripción activa omitida: ${promotedId} en ${course.title}`);
+          continue;
+        }
         enrolledIds.push(promotedId);
+        const promotedFee = Number(promotedSubmission.amount ?? 0);
+        promotedSubmission.status = promotedFee > 0 && promotedSubmission.paymentStatus !== "validated"
+          ? "pending-proof" : "confirmed";
+        promotedSubmission.updatedAt = new Date().toISOString();
         summary.promotedWaitlist += 1;
 
         const member = state.members.find((item) => item.id === promotedId);
