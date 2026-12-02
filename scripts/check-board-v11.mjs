@@ -228,7 +228,7 @@ assert.match(feeYearSource, /puedes participar con normalidad en las actividades
   const alertRenderer = appSource.slice(start, end);
   assert.match(
     alertRenderer,
-    /seenManualNotices[\\s\\S]*?course\\.diplomaReady \\|\\| \\[\\]/,
+    /seenManualNotices[\s\S]*?course\.diplomaReady \|\| \[\]/,
     "Seen course notices must include users who only have diplomaReady access"
   );
 }
