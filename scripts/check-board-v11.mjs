@@ -223,7 +223,7 @@ assert.match(feeYearSource, /puedes participar con normalidad en las actividades
   );
   const appSource = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   const start = appSource.indexOf("function renderMemberAlerts(memberId, options = {}) {");
-  const end = appSource.indexOf("function splitMemberName()", start);
+  const end = appSource.indexOf("function splitMemberName(", start);
   assert.ok(start >= 0 && end > start, "Member alerts renderer must exist");
   const alertRenderer = appSource.slice(start, end);
   assert.match(
