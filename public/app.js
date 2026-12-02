@@ -20643,7 +20643,7 @@ function renderMemberAlertAction(alert) {
 function renderMemberAlerts(memberId, options = {}) {
   const compact = Boolean(options.compact);
   const alerts = getMemberCampusAlerts(memberId);
-  const seenManualNotices = getVisibleManualCampusNotices(memberId, (state.courses || []).filter(course => (course.enrolledIds || []).includes(memberId) || (course.waitingIds || []).includes(memberId)))
+  const seenManualNotices = getVisibleManualCampusNotices(memberId, (state.courses || []).filter(course => (course.enrolledIds || []).includes(memberId) || (course.waitingIds || []).includes(memberId) || (course.diplomaReady || []).includes(memberId)))
     .filter(notice => (notice.seenByMemberIds || []).includes(memberId));
   const containerId = options.sectionId ? ` id="${escapeHtml(options.sectionId)}"` : "";
   const headerText = alerts.length
