@@ -201,4 +201,36 @@ assert.match(feeYearSource, /puedes participar con normalidad en las actividades
   assert.equal(nodes.size, 0, "El aviso resuelto deja de reclamar un justificante");
 }
 
+// V1.4: course notice recipients with a diploma must retain seen notices in history.
+{
+  const { canAccessCampusNotice } = require("../server/notices.js");
+  const memberId = "member-diploma-qa";
+  const state = {
+    members: [{ id: memberId, email: "qa@example.org" }],
+    associates: [],
+    courses: [{
+      id: "course-qa", enrolledIds: [], waitingIds: [], diplomaReady: [memberId]
+    }]
+  };
+  const notice = {
+    id: "notice-qa", audience: "course", courseId: "course-qa",
+    active: true, channels: { campus: true }
+  };
+  assert.equal(
+    canAccessCampusNotice(state, { role: "member", memberId }, notice),
+    true,
+    "A diploma recipient still belongs to the course-notice audience"
+  );
+  const appSource = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const start = appSource.indexOf("function renderMemberAlerts(memberId, options = {}) {");
+  const end = appSource.indexOf("function splitMemberName()", start);
+  assert.ok(start >= 0 && end > start, "Member alerts renderer must exist");
+  const alertRenderer = appSource.slice(start, end);
+  assert.match(
+    alertRenderer,
+    /seenManualNotices[\\s\\S]*?course\\.diplomaReady \\|\\| \\[\\]/,
+    "Seen course notices must include users who only have diplomaReady access"
+  );
+}
+
 console.log("V1.1 junta: identidad admin, justificantes, cuotas, ingresos, bonificación octubre-diciembre y WhatsApp OK.");
