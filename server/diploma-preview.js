@@ -1,4 +1,5 @@
 const { buildDiplomaLayout, renderDiplomaPagesHtml } = require("./diploma-layout");
+const { getCourseCertificateSections: buildSections } = require("./course-certificate-settings");
 
 function clean(value) {
   return String(value || "").trim();
@@ -37,39 +38,6 @@ function formatDateRange(startDate, endDate) {
 function normalizeContents(value) {
   if (!Array.isArray(value)) return [];
   return value.map((item) => clean(item)).filter(Boolean).slice(0, 250);
-}
-
-function buildSections(course) {
-  const certificateContents = normalizeContents(course.certificateContents);
-  if (certificateContents.length) {
-    const grouped = [];
-    let looseItems = [];
-    for (const line of certificateContents) {
-      const separator = line.indexOf("|");
-      if (separator > 0) {
-        const title = clean(line.slice(0, separator));
-        const items = line.slice(separator + 1).split(";").map(clean).filter(Boolean);
-        if (title && items.length) grouped.push({ title, items });
-      } else {
-        looseItems.push(line);
-      }
-    }
-    if (looseItems.length) grouped.unshift({ title: "Contenidos formativos", items: looseItems });
-    if (grouped.length) return grouped;
-  }
-
-  const modules = Array.isArray(course.modules) ? course.modules : [];
-  const moduleSections = modules.map((module, index) => {
-    const lessons = Array.isArray(module?.lessons) ? module.lessons : [];
-    const items = lessons.map((lesson) => clean(lesson?.title || lesson?.takeaway || lesson?.instructions)).filter(Boolean);
-    if (!items.length && clean(module?.goal)) items.push(clean(module.goal));
-    return { title: clean(module?.title) || `Bloque ${index + 1}`, items };
-  }).filter((section) => section.items.length);
-  if (moduleSections.length) return moduleSections;
-
-  const objectives = normalizeContents(course.objectives);
-  if (objectives.length) return [{ title: "Objetivos", items: objectives }];
-  return [];
 }
 
 function normalizePreviewCourse(payload = {}) {

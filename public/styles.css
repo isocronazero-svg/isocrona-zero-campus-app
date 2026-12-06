@@ -2829,34 +2829,22 @@ a {
   min-height: 92px;
 }
 
-.certificate-section-list {
-  display: grid;
-  gap: 12px;
+#courseCertificatePanel {
+  scroll-margin-top: 72px;
 }
 
-.certificate-editor-callout {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px;
-  align-items: start;
-  padding: 16px 18px;
-  margin-bottom: 16px;
-  border-radius: 18px;
-  border: 1px solid rgba(182, 73, 38, 0.22);
-  background:
-    linear-gradient(135deg, rgba(182, 73, 38, 0.08), rgba(255, 255, 255, 0.92)),
-    rgba(255, 248, 242, 0.98);
-}
-
-.certificate-editor-callout h5 {
-  margin: 4px 0 8px;
-  font-size: 1.02rem;
-}
-
-.certificate-contents-textarea {
+#courseCertificatePanel .certificate-contents-textarea {
   min-height: 180px;
-  border-color: rgba(182, 73, 38, 0.28);
-  background: rgba(255, 255, 255, 0.96);
+  width: 100%;
+  resize: vertical;
+}
+
+#courseCertificatePanel .chip-row {
+  justify-content: flex-start;
+}
+
+#courseCertificatePanel [data-form-save-status]:empty {
+  display: none;
 }
 
 .lesson-card .chip-row {

@@ -28,6 +28,7 @@ import { buildInstructorPickerModel, addInstructorSelection, removeInstructorSel
 import { clearCampusDraft, getCampusDraftStorageKey } from "./assets/js/app/storage/localStorage.js";
 
 import { renderCourseSharedTestEditor, readCourseSharedTestSelection } from "./assets/js/app/campus/sharedTests.js";
+import { parseCertificateContents } from "./assets/js/app/campus/certificateContents.js";
 
 const SESSION_KEY = "iz-campus-session";
 const VIEW_ROLE_KEY = "iz-campus-view-role";
@@ -4656,6 +4657,20 @@ document.addEventListener("submit", async (event) => {
       return;
     }
 
+    const certificateContentsField = document.getElementById("editCourseCertificateContents");
+    if (certificateContentsField) {
+      const certificateContents = certificateContentsField.value === certificateContentsField.defaultValue
+        ? normalizeCertificateContentLines(course.certificateContents)
+        : parseCertificateContents(certificateContentsField.value);
+      await invokeJsonAction(`/api/courses/${encodeURIComponent(course.id)}/certificate-settings`, {
+        certificateContents,
+        certificateCity: readCourseTrimmedValue("editCourseCertificateCity", course.certificateCity || ""),
+        diplomaTemplate: readCourseTrimmedValue("editCourseDiploma", course.diplomaTemplate),
+        certificateRevision: Number(course.certificateRevision || 0)
+      }, "Contenidos del diploma guardados", "PATCH", event.target);
+      return;
+    }
+
     const title = readCourseTrimmedValue("editCourseTitle", course.title);
     const courseClass = readCourseFieldValue("editCourseClass", course.courseClass);
     const type = readCourseTrimmedValue("editCourseType", course.type);
@@ -4664,7 +4679,6 @@ document.addEventListener("submit", async (event) => {
     const endDate = readCourseFieldValue("editCourseEnd", course.endDate);
     const hours = readCourseNumberValue("editCourseHours", course.hours);
     const capacity = readCourseNumberValue("editCourseCapacity", course.capacity);
-    const diplomaTemplate = readCourseTrimmedValue("editCourseDiploma", course.diplomaTemplate);
     const summary = readCourseTrimmedValue("editCourseSummary", course.summary);
     const modality = readCourseTrimmedValue("editCourseModality", course.modality || "Presencial");
     const enrollmentFee = readCourseNumberValue("editCourseEnrollmentFee", course.enrollmentFee || 0);
@@ -4709,10 +4723,6 @@ document.addEventListener("submit", async (event) => {
     const evaluationCriteria = document.getElementById("editCourseEvaluationCriteria")
       ? parseTextareaList(document.getElementById("editCourseEvaluationCriteria").value)
       : course.evaluationCriteria || [];
-    const certificateCity = readCourseTrimmedValue("editCourseCertificateCity", course.certificateCity || "");
-    const certificateContents = document.getElementById("editCourseCertificateContents")
-      ? parseTextareaList(document.getElementById("editCourseCertificateContents").value)
-      : course.certificateContents || [];
     const feedbackEnabled = readCourseFieldValue("editCourseFeedbackEnabled", String(course.feedbackEnabled)) !== "false";
     const feedbackRequiredForDiploma =
       readCourseFieldValue("editCourseFeedbackRequired", String(course.feedbackRequiredForDiploma)) === "true";
@@ -4736,7 +4746,6 @@ document.addEventListener("submit", async (event) => {
         endDate,
         hours,
         capacity,
-        diplomaTemplate: diplomaTemplate || "Aprovechamiento",
         summary,
         modality: modality || "Presencial",
         enrollmentFee,
@@ -4753,10 +4762,9 @@ document.addEventListener("submit", async (event) => {
         sessions,
         modules,
         resources,
+        teachingRevision: course.teachingRevision,
         materials,
         evaluationCriteria,
-        certificateCity,
-        certificateContents,
         feedbackEnabled,
         feedbackRequiredForDiploma,
         feedbackTeachers,
@@ -5391,10 +5399,10 @@ async function persistCourseEditorAndRender(course, successMessage) {
   // Send editor fields only; learner records remain server-owned and can be much larger.
   const fields = [
     "title", "courseClass", "type", "status", "startDate", "endDate", "hours", "capacity",
-    "diplomaTemplate", "summary", "modality", "enrollmentFee", "enrollmentPaymentInstructions",
+    "summary", "modality", "enrollmentFee", "enrollmentPaymentInstructions",
     "audience", "accessScope", "enrollmentOpensAt", "enrollmentClosesAt", "coordinator", "instructorAssociateIds",
     "contentTemplate", "contentStatus", "objectives", "sessions", "modules", "resources", "questionBank",
-    "materials", "evaluationCriteria", "certificateCity", "certificateContents",
+    "materials", "evaluationCriteria",
     "feedbackEnabled", "feedbackRequiredForDiploma", "feedbackTeachers",
     "sharedTestQuestionIds", "sharedTestPublished", "teachingRevision"
   ];
@@ -14091,11 +14099,11 @@ function renderCourseWorkbench(course) {
       ? "curriculum"
       : normalizedWorkbenchMode;
   const showWorkbenchSection = (section) => safeWorkbenchMode === section;
+  const certificateLocked = (course.diplomaReady || []).length > 0 || (course.mailsSent || []).length > 0;
   const waitingMembers = course.waitingIds.map(findMember).filter(Boolean);
   const enrolledMembers = course.enrolledIds.map(findMember).filter(Boolean);
   const readiness = getCourseContentReadiness(course);
   const blockMix = countCourseBlocksByType(course);
-  const certificateSections = getCertificateSections(course);
   const selectedMember = findMember(state.selectedMemberId);
   const selectedMemberProgress =
     selectedMember && course.contentProgress?.[selectedMember.id]
@@ -14309,7 +14317,7 @@ function renderCourseWorkbench(course) {
         { mode: "curriculum", label: "Contenido" },
         { mode: "sessions", label: "Sesiones" },
         { mode: "students", label: "Alumnado" },
-        { mode: "certificate", label: "Certificado" },
+        { mode: "certificate", label: "Diploma" },
         { mode: "feedback", label: "Valoracion" },
         { mode: "learner", label: "Vista alumno" }
       ];
@@ -14470,7 +14478,7 @@ function renderCourseWorkbench(course) {
           ${workbenchTabs
             .map(
               (tab) => `
-                <button class="${normalizedWorkbenchMode === tab.mode ? "primary-button" : "ghost-button"}" type="button" data-action="set-course-workbench-mode" data-mode="${tab.mode}">
+                <button class="${normalizedWorkbenchMode === tab.mode ? "primary-button" : "ghost-button"}" type="button" data-action="set-course-workbench-mode" data-mode="${tab.mode}"${tab.mode === "certificate" ? ' data-scroll-target="courseCertificatePanel"' : ""}>
                   ${tab.label}
                 </button>
               `
@@ -14479,7 +14487,7 @@ function renderCourseWorkbench(course) {
         </div>
       </div>
 
-      <form id="courseEditForm" class="stack">
+      <form id="courseEditForm" class="stack" data-course-id="${escapeHtml(course.id)}">
         ${showWorkbenchSection("curriculum") ? renderCourseSharedTestEditor(course, state.testZoneQuestions || []) : ""}
         ${
           showWorkbenchSection("ficha")
@@ -14933,78 +14941,43 @@ function renderCourseWorkbench(course) {
           showWorkbenchSection("certificate")
             ? `
         <div class="content-module" id="courseCertificatePanel">
-          ${renderInstructorCertificates(course)}
-          <div class="module-head">
-            <div>
-              <p class="eyebrow">Certificado final</p>
-              <h4>${isPracticalCourse ? "Cierre documental y diploma del practico" : "Datos y contenidos que saldran en el documento"}</h4>
-              <p class="muted">${isPracticalCourse ? "En un practico solo hace falta cerrar el formato del diploma, la ciudad y el contenido acreditado que acompanara al documento final." : "Define tipo de diploma, ciudad y el bloque de contenidos acreditados que acompañará al certificado."}</p>
-            </div>
+          <div class="stack">
+            <label for="editCourseCertificateContents"><strong>Módulos que aparecerán en el diploma</strong></label>
+            <p class="muted" id="courseCertificateHelp">${certificateLocked
+              ? "El curso ya tiene diplomas generados. Puedes revisar sus contenidos en la vista previa."
+              : "Escribe o pega un módulo por línea. Si lo dejas vacío, se usa el temario del curso."}</p>
+            <textarea id="editCourseCertificateContents" class="certificate-contents-textarea" rows="6"
+              aria-describedby="courseCertificateHelp"${certificateLocked ? " readonly" : ""}>${escapeHtml(serializeTextareaList(course.certificateContents || []))}</textarea>
             <div class="chip-row">
-              <span class="small-chip">${escapeHtml(course.diplomaTemplate || "Aprovechamiento")}</span>
-              <span class="small-chip">${escapeHtml(course.certificateCity || state.settings.certificateCity || "Madrid")}</span>
-              <span class="small-chip">${certificateSections.length} bloque(s)</span>
+              <button type="button" class="ghost-button" data-diploma-preview-action>Vista previa</button>
+              ${certificateLocked ? "" : '<button type="submit" class="primary-button">Guardar contenidos</button>'}
             </div>
-          </div>
-          <div class="certificate-editor-callout">
-            <div>
-              <p class="eyebrow">Contenido acreditado del diploma</p>
-              <h5>${isPracticalCourse ? "Este es el texto que saldra en el diploma del practico" : "Este es el texto que saldra en el certificado final"}</h5>
-              <p class="muted">${isPracticalCourse ? "En el practico conviene describir de forma simple la documentacion y el trabajo realizado. Si lo dejas vacio, el sistema usara los recursos visibles del curso." : "Si lo rellenas aqui, este contenido manda sobre el temario automatico. Si lo dejas vacio, el sistema construira el diploma usando modulos y lecciones publicadas del curso."}</p>
-            </div>
-            <div class="chip-row">
-              <span class="small-chip">${course.certificateContents?.length ? "Contenido manual activo" : "Contenido automatico del curso"}</span>
-            </div>
-          </div>
-          <div class="studio-grid">
-            <label class="inline-field">
-              Tipo de diploma
-              <input id="editCourseDiploma" value="${escapeHtml(course.diplomaTemplate)}" />
-            </label>
-            <label class="inline-field">
-              Ciudad del certificado
-              <input id="editCourseCertificateCity" value="${escapeHtml(course.certificateCity || "")}" placeholder="${escapeHtml(state.settings.certificateCity || "Madrid")}" />
-            </label>
-            <label class="inline-field studio-full">
-              Contenidos que saldran en el diploma
-              <textarea id="editCourseCertificateContents" class="certificate-contents-textarea" placeholder="Escribe aqui exactamente los contenidos que quieres que aparezcan en el diploma. Usa una linea por item, o bien: Bloque | item 1; item 2; item 3">${escapeHtml(serializeTextareaList(course.certificateContents || []))}</textarea>
-              <span class="field-hint">Ejemplo: Ventilacion tactica | Lectura de humos; Presion positiva; Coordinacion con ataque interior</span>
-            </label>
-          </div>
-          <div class="course-grid">
-            <div class="timeline-item">
-              <span class="eyebrow">Firmas</span>
-              <p>${escapeHtml(state.settings.diplomaSignerA || "Direccion de Formacion")}</p>
-              <p>${escapeHtml(state.settings.diplomaSignerB || "Presidencia")}</p>
-            </div>
-            <div class="timeline-item">
-              <span class="eyebrow">Regla de generacion</span>
-              <p>${course.certificateContents?.length ? "Se usaran los contenidos definidos aqui." : "Si lo dejas vacio, el sistema tomara modulos y lecciones del curso."}</p>
-            </div>
-          </div>
-          ${
-            previewMember
-              ? `
-          <div class="chip-row">
-            <button class="button-link" type="button" data-action="nav" data-view="diplomas" data-course-id="${course.id}">Abrir vista previa</button>
-            <a class="mini-button" href="/api/diplomas/${course.id}/${previewMember.id}.pdf">PDF</a>
-            <a class="mini-button" href="/api/diplomas/${course.id}/${previewMember.id}.docx">Word</a>
-          </div>
-          <p class="muted">La vista previa se genera con ${escapeHtml(previewMember.name)} para revisar el certificado antes de emitirlo en firme.</p>
-          `
-              : `<p class="muted">Inscribe al menos a una persona para generar una vista previa del certificado.</p>`
-          }
-          <div class="certificate-section-list">
-            ${certificateSections
-              .map(
-                (section) => `
-                  <div class="timeline-item">
-                    <strong>${escapeHtml(section.title)}</strong>
-                    <p class="muted">${section.items.map((item) => escapeHtml(item)).join(" | ")}</p>
-                  </div>
-                `
-              )
-              .join("")}
+            <div data-form-save-status role="status"></div>
+            <details>
+              <summary>Tipo, ciudad y firmas</summary>
+              <div class="studio-grid">
+                <label class="inline-field">
+                  Tipo de diploma
+                  <input id="editCourseDiploma" value="${escapeHtml(course.diplomaTemplate || "Aprovechamiento")}"${certificateLocked ? " readonly" : ""} />
+                </label>
+                <label class="inline-field">
+                  Ciudad del certificado
+                  <input id="editCourseCertificateCity" value="${escapeHtml(course.certificateCity || "")}" placeholder="${escapeHtml(state.settings.certificateCity || "Madrid")}"${certificateLocked ? " readonly" : ""} />
+                </label>
+                <p class="muted studio-full">Firmas · ${escapeHtml(state.settings.diplomaSignerA || "Dirección de Formación")} y ${escapeHtml(state.settings.diplomaSignerB || "Presidencia")}</p>
+              </div>
+            </details>
+            ${previewMember ? `
+              <details>
+                <summary>Diplomas del alumnado</summary>
+                <div class="chip-row">
+                  <button class="button-link" type="button" data-action="nav" data-view="diplomas" data-course-id="${course.id}">Ir a diplomas</button>
+                  <a class="mini-button" href="/api/diplomas/${course.id}/${previewMember.id}.pdf">PDF</a>
+                  <a class="mini-button" href="/api/diplomas/${course.id}/${previewMember.id}.docx">Word</a>
+                </div>
+                <p class="muted">PDF y Word de ${escapeHtml(previewMember.name)}.</p>
+              </details>` : ""}
+            ${renderInstructorCertificates(course)}
           </div>
         </div>
         `
@@ -15042,11 +15015,11 @@ function renderCourseWorkbench(course) {
             : ""
         }
 
-        <div class="chip-row">
+        ${showWorkbenchSection("certificate") ? "" : `<div class="chip-row">
           <button class="ghost-button" type="button" data-action="generate-course-blueprint" data-template="${escapeHtml(course.contentTemplate || inferCourseTemplate(course))}">Rehacer estructura del curso</button>
           <button class="ghost-button danger-button" type="button" data-action="delete-course" data-course-id="${course.id}">Eliminar curso</button>
           <button class="primary-button" type="submit">Guardar curso</button>
-        </div>
+        </div>`}
       </form>
     </div>
   `;
@@ -20069,7 +20042,6 @@ function readCourseEditorDraft(course) {
     endDate: readCourseFieldValue("editCourseEnd", course.endDate),
     hours: readCourseNumberValue("editCourseHours", course.hours || 0),
     capacity: readCourseNumberValue("editCourseCapacity", course.capacity || 0),
-    diplomaTemplate: readCourseTrimmedValue("editCourseDiploma", course.diplomaTemplate),
     summary: readCourseTrimmedValue("editCourseSummary", course.summary || ""),
     modality: readCourseTrimmedValue("editCourseModality", course.modality || "Presencial"),
     enrollmentFee: readCourseNumberValue("editCourseEnrollmentFee", course.enrollmentFee || 0),

@@ -13,6 +13,7 @@ import vm from "node:vm";
 const require = createRequire(import.meta.url);
 const { buildDiplomaLayout, buildDiplomaPdfStreams, renderDiplomaPagesHtml } = require("../server/diploma-layout");
 const { buildTemplateImageObject, getCertificateTemplateImage } = require("../server/certificate-template-image");
+const { getCourseCertificateSections } = require("../server/course-certificate-settings");
 const template = readFileSync(new URL("../data/cert-template-inspect/word/media/image1.png", import.meta.url));
 assert.equal(createHash("sha256").update(template).digest("hex"), "cc4da1b16174ff0e539196861ad38605dd3741bed99322ee00e3b2c6b5ae7597", "Original institutional artwork unchanged");
 assert.throws(() => buildTemplateImageObject(Buffer.from("not a PNG")));
@@ -28,11 +29,10 @@ const extract = name => {
   return source.slice(start, end < 0 ? undefined : end);
 };
 const context = vm.createContext({ Buffer });
-vm.runInContext(["buildPdfDocument", "escapePdfText", "escapeHtml", "getCourseCertificateSections"].map(extract).join("\n"), context);
-context.parseCertificateSections = () => [];
-assert.equal(context.getCourseCertificateSections({}).length, 0, "No invented generic curriculum");
-assert.equal(context.getCourseCertificateSections({ modules: Array.from({ length: 8 }, (_, i) => ({ title: `M${i}`, lessons: [{title: `L${i}`}] })) }).length, 8);
-assert.equal(context.getCourseCertificateSections({ objectives: Array.from({length: 9}, (_, i) => `O${i}`) })[0].items.length, 9);
+vm.runInContext(["buildPdfDocument", "escapePdfText", "escapeHtml"].map(extract).join("\n"), context);
+assert.equal(getCourseCertificateSections({}).length, 0, "No invented generic curriculum");
+assert.equal(getCourseCertificateSections({ modules: Array.from({ length: 8 }, (_, i) => ({ title: `M${i}`, lessons: [{title: `L${i}`}] })) }).length, 8);
+assert.equal(getCourseCertificateSections({ objectives: Array.from({length: 9}, (_, i) => `O${i}`) })[0].items.length, 9);
 
 const settings = { organization: "Asociacion Isocrona Zero", diplomaSignerA: "Direccion de Formacion", diplomaSignerB: "Presidencia de la Asociacion" };
 const model = { course: { title: "Rescate en Ascensores", hours: 24 }, member: { name: "Alumno de Prueba" },
@@ -104,6 +104,9 @@ seed.associates = [];
 seed.courses = [{id:"course-qa", ...model.course, startDate:"2026-09-19", endDate:"2026-09-22", certificateCity:model.city,
   diplomaReady:["member-qa"], enrolledIds:["member-qa", "member-other"], modules:[], objectives:[], diplomaTemplate:"Aprovechamiento",
   certificateContents:model.sections.map(section => `${section.title} | ${section.items.join("; ")}`)}];
+seed.courses.push({ ...seed.courses[0], id: "course-gases", title: "Detectores de gases QA", type: "Jornada", capacity: 10,
+  diplomaReady: [], certificateContents: [], teachingRevision: 3, attendance: { "member-qa": 100 },
+  evaluations: { "member-qa": "Apto" }, resources: [{ id: "qa-guide", label: "Guía" }] });
 writeFileSync(path.join(root,"seed.json"), JSON.stringify(seed));
 const port = await new Promise(resolve => { const probe = net.createServer(); probe.listen(0,"127.0.0.1",()=>{const port=probe.address().port;probe.close(()=>resolve(port));}); });
 const base = `http://127.0.0.1:${port}`;
@@ -164,6 +167,32 @@ try {
   assert.equal(publicPdf.status,200);
   assert.match(Buffer.from(await publicPdf.arrayBuffer()).toString("latin1"),/\/Count 2\b/);
   assert.equal((await fetch(base+route+".docx",{headers:{Cookie:member}})).status,200);
+
+  const certificateContents = ["Manejo del detector.", "Tecnologías de sensores.", "Técnicas de medición.", "Interpretación de resultados."];
+  const certificateSettings = { certificateContents, certificateCity: model.city, diplomaTemplate: "Aprovechamiento", certificateRevision: 0 };
+  const saveCertificate = (id, cookie, payload = certificateSettings) => fetch(`${base}/api/courses/${id}/certificate-settings`, {
+    method: "PATCH", headers: { "Content-Type": "application/json", ...(cookie ? { Cookie: cookie } : {}) }, body: JSON.stringify(payload)
+  });
+  const readState = () => fetch(`${base}/api/state`, { headers: { Cookie: admin } }).then(response => response.json());
+  const before = await readState();
+  assert.equal((await saveCertificate("course-gases")).status, 401);
+  assert.equal((await saveCertificate("course-gases", member)).status, 403);
+  assert.equal((await saveCertificate("course-qa", admin)).status, 409, "Previously issued diplomas are protected");
+  assert.equal((await saveCertificate("course-gases", admin)).status, 200);
+  assert.equal((await saveCertificate("course-gases", admin)).status, 200, "Retrying an identical save is safe");
+  assert.equal((await saveCertificate("course-gases", admin, { ...certificateSettings, certificateContents: ["Cambios obsoletos"] })).status, 409);
+  const after = await readState();
+  assert.deepEqual(after.courses, before.courses.map(course => course.id === "course-gases"
+    ? { ...course, certificateContents, certificateRevision: 1 }
+    : course));
+  assert.deepEqual(after.emailOutbox, before.emailOutbox);
+  const staleStateSave = await fetch(`${base}/api/state`, { method: "POST",
+    headers: { "Content-Type": "application/json", Cookie: admin }, body: JSON.stringify(before) });
+  assert.equal(staleStateSave.status, 200);
+  assert.deepEqual((await readState()).courses.find(course => course.id === "course-gases").certificateContents, certificateContents);
+  const issuedAfter = await fetch(base + route, { headers: { Cookie: member } }).then(response => response.text());
+  assert.equal(issuedAfter, issuedHtml);
+
   const frontend=readFileSync(new URL("../public/app.js",import.meta.url),"utf8");
   assert.match(frontend,/class="certificate-document-preview"/);
   if(process.env.IZ_QA_DIPLOMA_OUTPUT){
