@@ -67,7 +67,7 @@ async function createCampus({ teacher = false, applications = false } = {}) {
       capacity: 8, hours: 8, enrollmentFee: 0 },
     { id: "history-qa", title: "Práctica realizada QA", courseClass: "practico", status: "Cerrado",
       startDate: dayFromNow(-15), endDate: dayFromNow(-15), hours: 8,
-      capacity: 8, enrolledIds: ["member"], attendance: {}, evaluations: {}, feedbackEnabled: false,
+      capacity: 8, enrolledIds: ["member"], attendance: {}, evaluations: {}, feedbackEnabled: false, teachingRevision: 3,
       enrollmentSubmissions: [{ id: "history-enrollment", memberId: "member", status: "confirmed",
         amount: 0, paymentStatus: "not-required", participantType: "member" }] }
   ];
@@ -133,6 +133,59 @@ const profiles = [
   { name: "Android emulado", browserName: "chromium", options: devices["Pixel 7"] },
   { name: "iPhone emulado", browserName: "webkit", options: devices["iPhone 13"] }
 ];
+
+for (const { name, options } of profiles.slice(0, 2)) {
+  test(`módulos del diploma desde una sola pantalla (${name})`, async ({ browser }) => {
+    const campus = await createCampus();
+    let page;
+    try {
+      page = await openAs(browser, campus, "admin", options);
+      page.setDefaultTimeout(10_000);
+      const openEditor = async () => {
+        if (options.isMobile) await page.getByRole("button", { name: "Abrir menú principal" }).click();
+        await page.locator("#nav").getByRole("button", { name: "Campus", exact: true }).click();
+        const sidebar = page.locator('#sidebar[aria-modal="true"]');
+        if (options.isMobile && await sidebar.count()) {
+          await sidebar.getByRole("button", { name: "Cerrar menú principal" }).click();
+        }
+        await page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Práctica realizada QA", exact: true }) })
+          .getByRole("button", { name: "Gestionar curso" }).click();
+        await page.getByRole("button", { name: "Diploma", exact: true }).click();
+      };
+      await openEditor();
+      const editor = page.getByLabel("Módulos que aparecerán en el diploma");
+      const modules = [
+        "Conocimiento y manejo de los detectores de gases y sus funciones.",
+        "Funcionamiento de los sensores y sus diferentes tecnologías.",
+        "Técnicas de medición de gases durante las intervenciones.",
+        "Interpretación de los valores de medición para la toma de decisiones operativas."
+      ];
+      await editor.fill(modules.map((line, index) => `${index + 1}º ${line}`).join("\n"));
+      await page.getByRole("button", { name: "Vista previa", exact: true }).click();
+      const preview = page.frameLocator('iframe[title="Vista previa del diploma"]');
+      await expect(preview.locator('[aria-label="Anverso"]')).toContainText("Práctica realizada QA");
+      const reverse = preview.locator('[aria-label="Reverso"]');
+      await expect(reverse).toContainText("decisiones");
+      const reverseText = (await reverse.innerText()).replace(/\s+/g, " ");
+      let endOfPreviousModule = 0;
+      for (const module of modules) {
+        const index = reverseText.indexOf(module, endOfPreviousModule);
+        expect(index).toBeGreaterThanOrEqual(endOfPreviousModule);
+        endOfPreviousModule = index + module.length;
+      }
+      await page.getByRole("button", { name: "Cerrar", exact: true }).click();
+      const saved = page.waitForResponse(response => response.url().endsWith("/api/courses/history-qa/certificate-settings"));
+      await page.getByRole("button", { name: "Guardar contenidos" }).click();
+      expect((await saved).status()).toBe(200);
+      await expect(editor).toHaveValue(modules.join("\n"));
+      await page.reload();
+      await openEditor();
+      await expect(editor).toHaveValue(modules.join("\n"));
+    } finally {
+      try { await page?.context().close(); } finally { await campus.close(); }
+    }
+  });
+}
 
 for (const { name, browserName, options } of profiles) {
   test(`solicitudes desde portada: abrir, aprobar y rechazar (${name})`, async ({ browser }) => {

@@ -17,7 +17,7 @@ const {
     ]
   });
   assert.equal(sections.length, 2);
-  assert.equal(sections[0].title, "Contenidos formativos");
+  assert.equal(sections[0].title, "Contenidos principales");
   assert.deepEqual(sections[0].items, ["Seguridad operativa"]);
   assert.equal(sections[1].title, "Ventilacion tactica");
   assert.deepEqual(sections[1].items, ["Lectura de humos", "Presion positiva"]);
@@ -101,7 +101,9 @@ function createResponseRecorder() {
   let previewButton;
   const editForm = {
     dataset: {},
-    querySelector: () => ({ before: (button) => { previewButton = button; } })
+    querySelector: (selector) => selector === "[data-diploma-preview-action]"
+      ? null
+      : { before: (button) => { previewButton = button; } }
   };
   const frame = {};
   const dialog = { open: true, querySelector: () => frame };
@@ -117,7 +119,8 @@ function createResponseRecorder() {
         title: "Práctica",
         goal: "Objetivo",
         lessons: [{
-          instructions: "Instrucciones de la maniobra",
+          title: "Maniobra de rescate",
+          takeaway: "Instrucciones de la maniobra",
           texture: "x".repeat(300 * 1024)
         }]
       }]
@@ -159,7 +162,7 @@ function createResponseRecorder() {
     await previewButton.click();
     assert.notEqual(capturedBodies[0], capturedBodies[1]);
     assert.deepEqual(buildSections(JSON.parse(capturedBodies[1]).course), [
-      { title: "Práctica", items: ["Instrucciones de la maniobra"] }
+      { title: "Práctica", items: ["Objetivo", "Maniobra de rescate", "Instrucciones de la maniobra"] }
     ]);
   } finally {
     globalThis.fetch = originalFetch;

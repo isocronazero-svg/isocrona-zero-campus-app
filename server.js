@@ -21,6 +21,7 @@ const {
   writeState: writeStoredState
 } = require("./storage");
 const { createOnboardingStateAccess } = require("./server/onboarding-state");
+const { getCourseCertificateSettings, getCourseCertificateSections } = require("./server/course-certificate-settings");
 const { readState, writeState, reconcileState } = createOnboardingStateAccess({ readState: readStoredState, writeState: writeStoredState });
 const { sendMail, getMailSettings, getMailDeliveryStatus, isMailConfigured, isMailReady } = require("./server/mail-delivery");
 const { buildRawMessage } = require("./smtp");
@@ -6601,6 +6602,9 @@ const server = http.createServer(async (req, res) => {
         }
         // The course API owns explicit deadlines; old whole-state forms must not reopen enrollment.
         if (current) course.enrollmentClosesAt = current.enrollmentClosesAt || "";
+        // Once saved by the diploma editor, certificate settings are owned by its dedicated route.
+        if (current?.certificateRevision) Object.assign(course, getCourseCertificateSettings(current));
+        else delete course.certificateRevision;
         EnrollmentTime.validateCourseWindow(course, current);
       }
       for (const associate of latestQuestionState.associates || []) {
@@ -9084,6 +9088,50 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
     }
   }
 
+  const certificateCourseMatch = requestUrl.pathname.match(/^\/api\/courses\/([^/]+)\/certificate-settings$/);
+  if (certificateCourseMatch && req.method === "PATCH") {
+    try {
+      if (!requireAdminAccount(req, res, readState())) return;
+      const payload = await readJsonBody(req, payloadLimitBytes.testAttempt);
+      if (!Number.isSafeInteger(payload?.certificateRevision) || payload.certificateRevision < 0 ||
+          typeof payload.diplomaTemplate !== "string" || typeof payload.certificateCity !== "string" ||
+          !Array.isArray(payload.certificateContents) || payload.certificateContents.length > 250 ||
+          payload.certificateContents.some(line => typeof line !== "string")) {
+        return sendJson(res, 400, { ok: false, error: "Escribe los contenidos del diploma, con un máximo de 250 líneas." });
+      }
+
+      const state = readState();
+      const account = requireAdminAccount(req, res, state);
+      if (!account) return;
+      const id = decodeURIComponent(certificateCourseMatch[1]);
+      const course = (state.courses || []).find(item => item.id === id);
+      if (!course) return sendJson(res, 404, { ok: false, error: "Curso no encontrado" });
+
+      const current = getCourseCertificateSettings(course);
+      const next = getCourseCertificateSettings({
+        ...payload,
+        certificateContents: payload.certificateContents.map(line => line.trim()).filter(Boolean),
+        certificateRevision: current.certificateRevision
+      });
+      const message = "Contenidos del diploma guardados";
+      if (JSON.stringify(current) === JSON.stringify(next)) return sendJson(res, 200, { ok: true, message });
+      if (payload.certificateRevision !== current.certificateRevision) {
+        return sendJson(res, 409, { ok: false, error: "Otra persona ha guardado cambios en este diploma. Copia tu texto y recarga para revisar la última versión." });
+      }
+      if ((course.diplomaReady || []).length || (course.mailsSent || []).length ||
+          (state.emailOutbox || []).some(item => item.courseId === id && isCourseDiplomaEmail(item))) {
+        return sendJson(res, 409, { ok: false, error: "El curso ya tiene diplomas generados. Sus contenidos están protegidos." });
+      }
+
+      Object.assign(course, next, { certificateRevision: current.certificateRevision + 1 });
+      appendActivity(state, "admin", account.name, `Ha actualizado el contenido del diploma de ${course.title}`);
+      writeState(state);
+      return sendJson(res, 200, { ok: true, message });
+    } catch (error) {
+      return sendJsonError(res, error, "No se pudo guardar el contenido del diploma");
+    }
+  }
+
   const updateCourseMatch = requestUrl.pathname.match(/^\/api\/courses\/([^/]+)$/);
   if (updateCourseMatch && req.method === "PATCH") {
     let state = null;
@@ -9111,6 +9159,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       }
       const issuedDiplomas = [...(previousCourse.diplomaReady || [])];
       const course = { ...normalizeCourseMutationPayload(payload, previousCourse), ...JourneyParticipation.classifyJourney(payload?.course || payload, previousCourse), ...courseInstructorConfig(state, payload, previousCourse), ...courseTestConfig(state, payload, previousCourse) };
+      if (previousCourse.certificateRevision) Object.assign(course, getCourseCertificateSettings(previousCourse));
       if (previousCourse.teachingRevision && require("./server/course-teaching").teachingVersion(course) !==
           require("./server/course-teaching").teachingVersion(previousCourse)) {
         course.teachingRevision = previousCourse.teachingRevision + 1;
@@ -11412,89 +11461,6 @@ function formatDateRange(startDate, endDate) {
   }
 
   return `${formatDate(startDate)} al ${formatDate(endDate)}`;
-}
-
-function parseCertificateSections(lines) {
-  const manualLines = Array.isArray(lines) ? lines.map((item) => String(item || "").trim()).filter(Boolean) : [];
-  if (!manualLines.length) {
-    return [];
-  }
-
-  const sections = [];
-  const looseItems = [];
-
-  manualLines.forEach((line) => {
-    const [rawTitle, rawItems] = line.split("|");
-    if (rawItems !== undefined) {
-      const title = rawTitle.trim();
-      const items = rawItems
-        .split(";")
-        .map((item) => item.trim())
-        .filter(Boolean);
-      if (title && items.length) {
-        sections.push({ title, items });
-        return;
-      }
-    }
-
-    looseItems.push(line);
-  });
-
-  if (looseItems.length) {
-    sections.unshift({
-      title: "Contenidos principales",
-      items: looseItems
-    });
-  }
-
-  return sections;
-}
-
-function getCourseCertificateSections(course) {
-  const manualSections = parseCertificateSections(course.certificateContents);
-  if (manualSections.length) {
-    return manualSections;
-  }
-
-  const moduleSections = (course.modules || [])
-    .map((module) => {
-      const items = [];
-      if (module.goal) {
-        items.push(module.goal);
-      }
-      (module.lessons || []).forEach((lesson) => {
-        if (lesson.title) {
-          items.push(lesson.title);
-        }
-        if (lesson.takeaway) {
-          items.push(lesson.takeaway);
-        }
-      });
-      if (module.deliverable) {
-        items.push(module.deliverable);
-      }
-
-      return {
-        title: module.title || "Bloque formativo",
-        items: Array.from(new Set(items.map((item) => String(item || "").trim()).filter(Boolean)))
-      };
-    })
-    .filter((section) => section.items.length);
-
-  if (moduleSections.length) {
-    return moduleSections;
-  }
-
-  const objectiveSections = (course.objectives || []).length
-    ? [
-        {
-          title: "Contenidos principales",
-          items: [...new Set((course.objectives || []).map((item) => String(item || "").trim()).filter(Boolean))]
-        }
-      ]
-    : [];
-
-  return objectiveSections;
 }
 
 function buildCertificateModel(state, courseId, memberId) {

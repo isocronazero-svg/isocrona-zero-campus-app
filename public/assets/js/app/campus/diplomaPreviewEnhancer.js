@@ -1,3 +1,5 @@
+import { parseCertificateContents } from "./certificateContents.js";
+
 let installed = false;
 let observer = null;
 let isAdmin = false;
@@ -44,22 +46,28 @@ function trackCourseSelection(event) {
 }
 
 function buildEditDraft() {
-  const base = coursesById.get(selectedCourseId) || {};
+  const courseId = document.getElementById("courseEditForm")?.dataset.courseId || selectedCourseId;
+  const base = coursesById.get(courseId) || {};
+  const contents = document.getElementById("editCourseCertificateContents");
   return {
-    id: clean(base.id || selectedCourseId || "preview-course"),
+    id: clean(base.id || courseId || "preview-course"),
     title: value("editCourseTitle", base.title || "NOMBRE DEL CURSO"),
     startDate: value("editCourseStart", base.startDate),
     endDate: value("editCourseEnd", base.endDate),
     hours: numberValue("editCourseHours", base.hours),
     diplomaTemplate: value("editCourseDiploma", base.diplomaTemplate || "Aprovechamiento"),
     certificateCity: value("editCourseCertificateCity", base.certificateCity),
-    certificateContents: listFromTextarea("editCourseCertificateContents", base.certificateContents),
+    certificateContents: contents
+      ? parseCertificateContents(contents.value, { stripListPrefixes: contents.value !== contents.defaultValue })
+      : base.certificateContents || [],
     objectives: listFromTextarea("editCourseObjectives", base.objectives),
     modules: Array.isArray(base.modules) ? base.modules.map((module) => ({
       title: module?.title,
       goal: module?.goal,
+      deliverable: module?.deliverable,
       lessons: Array.isArray(module?.lessons) ? module.lessons.map((lesson) => ({
-        title: lesson?.title || lesson?.takeaway || lesson?.instructions
+        title: lesson?.title,
+        takeaway: lesson?.takeaway
       })) : []
     })) : []
   };
@@ -136,15 +144,18 @@ async function openPreview(course) {
 
 function addPreviewButton(form, mode) {
   if (!form || form.dataset.diplomaPreviewEnhanced === "true" || !isAdmin) return;
-  const submit = form.querySelector('button[type="submit"], input[type="submit"]');
-  if (!submit) return;
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "ghost-button";
-  button.dataset.diplomaPreview = mode;
-  button.textContent = "Previsualizar diploma";
+  let button = form.querySelector("[data-diploma-preview-action]");
+  if (!button) {
+    const submit = form.querySelector('button[type="submit"], input[type="submit"]');
+    if (!submit) return;
+    button = document.createElement("button");
+    button.type = "button";
+    button.className = "ghost-button";
+    button.dataset.diplomaPreview = mode;
+    button.textContent = "Previsualizar diploma";
+    submit.before(button);
+  }
   button.addEventListener("click", () => openPreview(mode === "edit" ? buildEditDraft() : buildCreateDraft()));
-  submit.before(button);
   form.dataset.diplomaPreviewEnhanced = "true";
 }
 

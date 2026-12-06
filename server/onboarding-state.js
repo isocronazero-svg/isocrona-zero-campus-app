@@ -1,5 +1,6 @@
 const { randomUUID } = require("node:crypto");
 const { membershipFeeYearForDate } = require("../public/membership-fee-policy.js");
+const { getCourseCertificateSettings } = require("./course-certificate-settings");
 
 // Protect onboarding-owned access/delivery fields and instructor eligibility from async stale writers.
 // Unrelated application state keeps the existing storage behavior.
@@ -105,6 +106,7 @@ function capture(state) {
     applicationProofs: new Map((state.associateApplications || []).map(item => [item.id, item.paymentProof])),
     journeyTypes: new Map((state.courses || []).map(course => [course.id, {journeyTypeId:course.journeyTypeId, journeyTypeLabel:course.journeyTypeLabel}])),
     campusLibraries: new Map((state.campusGroups || []).map(group => [group.id, { revision: Number(group.contentRevision || 0), group }])),
+    courseCertificates: new Map((state.courses || []).map(course => [course.id, structuredClone(getCourseCertificateSettings(course))])),
     teachingCourses: new Map((state.courses || []).map(course => [course.id, structuredClone({
       resources: course.resources, sharedTestQuestionIds: course.sharedTestQuestionIds,
       sharedTestPublished: course.sharedTestPublished, teachingRevision: course.teachingRevision
@@ -165,6 +167,12 @@ function mergeConcurrentAccessChanges(state, baseline, current, instructorUpdate
   for (const course of state.courses || []) {
     const latest = current.journeyTypes.get(course.id), before = baseline?.journeyTypes.get(course.id);
     if (latest && (!Object.hasOwn(course, "journeyTypeId") || (baseline && JSON.stringify(before) !== JSON.stringify(latest)))) Object.assign(course, latest);
+  }
+  if (baseline) for (const course of state.courses || []) {
+    const latest = current.courseCertificates.get(course.id);
+    if (latest?.certificateRevision && latest.certificateRevision !== baseline.courseCertificates.get(course.id)?.certificateRevision) {
+      Object.assign(course, structuredClone(latest));
+    }
   }
   if (baseline) for (const course of state.courses || []) {
     const latest = current.teachingCourses.get(course.id);
