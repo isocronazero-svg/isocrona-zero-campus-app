@@ -27,6 +27,7 @@ const storage = new Map();
 const fields = { campusGroupSummary: { value: "" }, campusGroupModuleSummary: { value: "" } };
 const row = { dataset: { entryId: "visible" }, querySelector: (selector) => ({ value: selector.includes('="title"') ? "Editado" : "" }) };
 const context = vm.createContext({
+  campusAttachmentMaxBytes: Number(app.match(/const campusAttachmentMaxBytes = ([\d_]+);/)[1].replaceAll("_", "")),
   session: {accountId:"qa-admin"}, campusGroupPendingUploads: 0,
   campusGroupAutosaveIds: new Set(), campusGroupAutosaveRunning: false, campusGroupSessionEpoch: 0,
   campusGroupPendingFileReads: new Set(),
@@ -218,6 +219,16 @@ try {
   const tooLarge = await fetch(base + endpoint, { method: "PUT", headers: { Cookie: admin, "Content-Type": "application/json" }, body: JSON.stringify({ padding: "x".repeat(40_000_001) }) });
   assert.equal(tooLarge.status, 413);
   assert.equal(tooLarge.headers.get("cache-control"), "no-store");
+  assert.equal((await tooLarge.json()).maxBytes, 40_000_000);
+  const oversizedFile = structuredClone(saved);
+  oversizedFile.modules[2].documents[0].attachment = {
+    ...file, size: 1, contentBase64: Buffer.alloc(25_000_001, 65).toString("base64")
+  };
+  const perFileRejection = await request(endpoint, admin, "PUT", { group: oversizedFile });
+  assert.equal(perFileRejection.status, 413, "Check actual bytes, even with a false size field");
+  assert.equal((await perFileRejection.json()).maxBytes, 25_000_000);
+  assert.equal(await (await request(filePath, member)).text(), "QA file", "Rejection preserves the stored attachment");
+
 
   // Run the real frontend upload/save functions against the dedicated API, not a parallel uploader.
   Object.assign(context, {

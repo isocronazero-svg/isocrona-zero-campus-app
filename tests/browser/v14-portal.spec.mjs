@@ -1,6 +1,6 @@
 import { test, expect, devices, webkit } from "@playwright/test";
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -18,7 +18,7 @@ function dayFromNow(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function createCampus({ teacher = false, applications = false } = {}) {
+async function createCampus({ teacher = false, applications = false, attachments = false } = {}) {
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
   const port = portProbe.address().port;
@@ -80,6 +80,12 @@ async function createCampus({ teacher = false, applications = false } = {}) {
       { id: "foreign-result", courseId: "member-qa", memberId: "external", accountId: "account-external", score: 0, total: 1 }
     ];
   }
+  if (attachments) seed.campusGroups = [{
+    id: "attachments-qa", title: "Adjuntos QA", allowedMemberIds: ["member"],
+    modules: [{ id: "module-qa", title: "Subgrupo QA", documents: [], practiceSheets: [
+      { id: "practice-qa", title: "Práctica sintética" }
+    ], videos: [], links: [] }]
+  }];
   await writeFile(seedPath, JSON.stringify(seed));
   const inherited = Object.fromEntries(["PATH", "HOME", "TMPDIR", "SYSTEMROOT"]
     .filter((key) => process.env[key]).map((key) => [key, process.env[key]]));
@@ -133,6 +139,103 @@ const profiles = [
   { name: "Android emulado", browserName: "chromium", options: devices["Pixel 7"] },
   { name: "iPhone emulado", browserName: "webkit", options: devices["iPhone 13"] }
 ];
+
+for (const { name, options } of profiles.slice(0, 2)) {
+  test(`límite de adjuntos del Campus (${name})`, async ({ browser }, testInfo) => {
+    const campus = await createCampus({ teacher: true, attachments: true });
+    const pages = [];
+    try {
+      const teacher = await openAs(browser, campus, "member", options);
+      pages.push(teacher);
+      teacher.setDefaultTimeout(15_000);
+      const openGroups = async (page) => {
+        if (options.isMobile) await page.getByRole("button", { name: "Abrir menú principal" }).click();
+        const nav = page.locator("#nav");
+        const groups = nav.locator('[data-section-id="campusSectionGroups"]');
+        if (!(await groups.isVisible())) {
+          await nav.locator('[data-action="toggle-nav-group"][data-view="campus"]').click();
+        }
+        await groups.click();
+        const sidebar = page.locator('#sidebar[aria-modal="true"]');
+        if (options.isMobile && await sidebar.count()) {
+          await sidebar.getByRole("button", { name: "Cerrar menú principal" }).click();
+        }
+        await page.locator('[data-action="select-campus-group"][data-group-id="attachments-qa"]').click();
+      };
+      await teacher.locator('#mainPanel button[data-action="open-member-campus-mode"][data-mode="courses"]').click();
+      await teacher.locator('[data-action="open-course-academic"][data-course-id="public-qa"]').click();
+      const teaching = teacher.locator("#courseTeachingContent");
+      await expect(teaching).toBeVisible();
+      const verifyDownload = async (page, link, bytes) => {
+        const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+        const received = await readFile(await download.path());
+        expect(received.length).toBe(bytes.length);
+        expect(createHash("sha256").update(received).digest("hex"))
+          .toBe(createHash("sha256").update(bytes).digest("hex"));
+      };
+      const cases = [];
+      for (const size of [25_000_001, 24_999_999, 25_000_000]) {
+        const filename = `qa-${size}.txt`;
+        const path = testInfo.outputPath(filename);
+        const bytes = Buffer.alloc(size, 65);
+        await writeFile(path, bytes);
+        cases.push({ size, path, filename });
+        await teaching.locator("#teachingNewTitle").fill(filename);
+        await teaching.locator("#teachingNewFile").setInputFiles(path);
+        if (size > 25_000_000) {
+          await teaching.getByRole("button", { name: "Subir documento", exact: true }).click();
+          await expect(teacher.locator(".toast.error")).toHaveText(/25 MB/);
+          continue;
+        }
+        const saved = teacher.waitForResponse(response => response.url().endsWith("/public-qa/teaching") && response.request().method() === "PATCH");
+        await teaching.getByRole("button", { name: "Subir documento", exact: true }).click();
+        expect((await saved).status()).toBe(200);
+        const resource = teaching.locator("[data-teaching-resource]").filter({ has: teacher.locator(`[data-teaching-title][value="${filename}"]`) });
+        await verifyDownload(teacher, resource.getByRole("link", { name: "Descargar documento" }), bytes);
+      }
+      await openGroups(teacher);
+      const contribution = teacher.locator("[data-instructor-group-upload]");
+      await expect(contribution).toBeVisible();
+      for (const { size, path, filename } of cases) {
+        await contribution.locator('input[type="text"]').fill(filename);
+        await contribution.locator('input[type="file"]').setInputFiles(path);
+        if (size > 25_000_000) {
+          await contribution.getByRole("button", { name: "Subir documento al subgrupo" }).click();
+          await expect(teacher.locator(".toast.error")).toHaveText(/25 MB/);
+          continue;
+        }
+        const saved = teacher.waitForResponse(response => response.url().endsWith("/attachments-qa/documents") && response.request().method() === "POST");
+        await contribution.getByRole("button", { name: "Subir documento al subgrupo" }).click();
+        expect((await saved).status()).toBe(201);
+        const row = teacher.locator("#campusSectionGroups article").filter({ hasText: filename });
+        await verifyDownload(teacher, row.getByRole("link", { name: "Descargar", exact: true }), await readFile(path));
+      }
+      const admin = await openAs(browser, campus, "admin", options);
+      pages.push(admin);
+      admin.setDefaultTimeout(15_000);
+      await openGroups(admin);
+      await admin.locator('[data-action="set-campus-group-content-mode"][data-mode="practiceSheets"]').click();
+      const practice = admin.locator('[data-campus-group-file-input][data-entry-id="practice-qa"]');
+      const practiceRow = admin.locator('article[data-entry-id="practice-qa"]');
+      for (const { size, path, filename } of cases) {
+        if (size > 25_000_000) {
+          await practice.setInputFiles(path);
+          await expect(admin.locator(".toast.error")).toHaveText(/25 MB/);
+          continue;
+        }
+        const saved = admin.waitForResponse(response => response.url().endsWith("/attachments-qa") && response.request().method() === "PUT");
+        await practice.setInputFiles(path);
+        expect((await saved).status()).toBe(200);
+        await expect(practiceRow).toContainText(filename);
+        await verifyDownload(admin, practiceRow.getByRole("link", { name: "Descargar", exact: true }), await readFile(path));
+      }
+    } finally {
+      await Promise.all(pages.map(page => page.context().close()));
+      await campus.close();
+      await Promise.all([24_999_999, 25_000_000, 25_000_001].map(size => rm(testInfo.outputPath(`qa-${size}.txt`), { force: true })));
+    }
+  });
+}
 
 for (const { name, options } of profiles.slice(0, 2)) {
   test(`módulos del diploma desde una sola pantalla (${name})`, async ({ browser }) => {

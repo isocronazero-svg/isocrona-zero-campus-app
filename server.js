@@ -45,6 +45,8 @@ const {
   updateUser
 } = require("./db");
 const {
+  campusAttachmentMaxBytes,
+  campusAttachmentMaxBase64Bytes,
   checkRateLimit,
   getClientIp,
   PayloadTooLargeError,
@@ -7039,7 +7041,7 @@ const server = http.createServer(async (req, res) => {
   if (campusGroupContributionMatch && req.method === "POST") {
     if (!requireAuthenticatedAccount(req, res, readState())) return;
     try {
-      const payload = await readJsonBody(req, 28_000_000);
+      const payload = await readJsonBody(req, payloadLimitBytes.campusSingleAttachmentJson);
       const state = readState();
       const account = requireAuthenticatedAccount(req, res, state);
       if (!account) return;
@@ -7050,10 +7052,10 @@ const server = http.createServer(async (req, res) => {
       const module = (group.modules || []).find(item => item.id === payload.moduleId);
       if (!module) return sendJson(res, 404, { error: "Subgrupo no encontrado" });
       const encoded = String(payload.attachment?.contentBase64 || "");
-      const bytes = Buffer.from(encoded, "base64");
+      const bytes = encoded.length <= campusAttachmentMaxBase64Bytes ? Buffer.from(encoded, "base64") : null;
       const title = String(payload.title || "").trim();
-      if (!title || title.length > 200 || !bytes.length || bytes.length > 20_000_000 || bytes.toString("base64") !== encoded) {
-        return sendJson(res, 400, { error: "Indica titulo y archivo valido de hasta 20 MB" });
+      if (!title || title.length > 200 || !bytes?.length || bytes.length > campusAttachmentMaxBytes || bytes.toString("base64") !== encoded) {
+        return sendJson(res, 400, { error: "Indica un título y un archivo válido de hasta 25 MB" });
       }
       const attachment = { name: String(payload.attachment.name || "documento").slice(0, 200), type: "application/octet-stream", size: bytes.length, contentBase64: encoded };
       if (!/\.(pdf|png|jpe?g|txt|docx?|xlsx?|pptx?|zip)$/i.test(attachment.name)) {
@@ -7102,8 +7104,8 @@ const server = http.createServer(async (req, res) => {
             if (!entry || typeof entry.id !== "string" || !entry.id.trim() || entryIds.has(entry.id)) throw new Error("Identificador de recurso invalido o duplicado");
             entryIds.add(entry.id);
             const attachment = entry.attachment;
-            if (attachment?.contentBase64 && Buffer.byteLength(String(attachment.contentBase64), "base64") > 20_000_000) {
-              throw new PayloadTooLargeError(20_000_000);
+            if (attachment?.contentBase64 && Buffer.byteLength(String(attachment.contentBase64), "base64") > campusAttachmentMaxBytes) {
+              throw new PayloadTooLargeError(campusAttachmentMaxBytes);
             }
             if (attachment && !attachment.contentBase64 && (attachment.pendingUpload || !findCampusGroupEntry(current ? [current] : [], groupId, module.id, category, entry.id)?.attachment?.contentBase64)) {
               throw new Error(`Vuelve a seleccionar el archivo ${attachment.name || "pendiente"} antes de guardar`);

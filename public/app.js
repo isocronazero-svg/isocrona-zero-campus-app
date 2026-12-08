@@ -240,6 +240,7 @@ let pendingInputFocusRestore = null;
 let pendingViewAnchorId = "";
 let reportValidationCode = "";
 let reportValidationResult = null;
+const campusAttachmentMaxBytes = 25_000_000;
 let toastMessage = "";
 let toastType = "success";
 let toastTimer = null;
@@ -774,7 +775,9 @@ document.addEventListener("click", async (event) => {
     const identity = session;
     button.disabled = true;
     try {
-      if (!file || !file.size || file.size > 20_000_000) throw new Error("Selecciona un archivo de hasta 20 MB");
+      if (!file || !file.size || file.size > campusAttachmentMaxBytes) {
+        throw new Error(`Selecciona un archivo de hasta ${formatFileSize(campusAttachmentMaxBytes)}`);
+      }
       const contentBase64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
@@ -787,7 +790,8 @@ document.addEventListener("click", async (event) => {
         body: JSON.stringify({ moduleId: panel.dataset.moduleId, title: panel.querySelector('input[type="text"]').value || file.name,
           attachment: { name: file.name, contentBase64 } })
       });
-      const result = await readJsonResponse(response, "No se pudo subir el documento");
+      const result = await readJsonResponse(response, response.status === 413
+        ? "La petición de subida es demasiado grande." : "No se pudo subir el documento");
       if (session !== identity) return;
       if (!response.ok) throw new Error(result.error || "No se pudo subir el documento");
       panel.querySelector('input[type="file"]').value = "";
@@ -10300,7 +10304,7 @@ function renderCampusGroupsSection() {
       ${!state.campusGroups.length ? '<div class="empty-state">No tienes grupos internos disponibles.</div>' : ""}
       ${selectedGroup && selectedModule && !isMemberPreviewSession() && !editable &&
         (session?.role === "instructor" || state.courses.some(canManageCourseAcademic)) ? `<div data-instructor-group-upload data-group-id="${escapeHtml(selectedGroup.id)}" data-module-id="${escapeHtml(selectedModule.id)}">
-          <label>Título<input type="text" maxlength="200"></label><label>Documento<input type="file"></label>
+          <label>Título<input type="text" maxlength="200"></label><label>Documento (máximo ${formatFileSize(campusAttachmentMaxBytes)})<input type="file"></label>
           <button type="button" class="primary-button" data-action="instructor-group-upload">Subir documento al subgrupo</button></div>` : ""}
 
       <div class="group-selector-grid">
@@ -11123,7 +11127,7 @@ function renderTeachingContent(course, teaching) {
       <div class="chip-row"><button type="button" class="mini-button" data-action="teaching-edit" data-resource-id="${escapeHtml(resource.id)}">Guardar</button>
       <button type="button" class="mini-button" data-action="teaching-remove" data-resource-id="${escapeHtml(resource.id)}">Eliminar</button></div></div>`).join("")}</div>
     <div class="field-grid"><label>Título<input id="teachingNewTitle" maxlength="200"></label>
-    <label>Archivo<input id="teachingNewFile" type="file"></label></div>
+    <label>Archivo (máximo ${formatFileSize(campusAttachmentMaxBytes)})<input id="teachingNewFile" type="file"></label></div>
     <button type="button" class="primary-button" data-action="teaching-upload">Subir documento</button>
     <h3>Test del curso</h3>
     <details><summary>Preguntas (${teaching.questionIds.length} seleccionadas)</summary>
@@ -11159,7 +11163,9 @@ async function saveTeachingContent(button) {
         title: row.querySelector("[data-teaching-title]").value, description: row.querySelector("[data-teaching-description]").value });
     } else if (action === "teaching-upload") {
       const file = panel.querySelector("#teachingNewFile").files[0];
-      if (!file || !file.size || file.size > 20_000_000) throw new Error("Selecciona un archivo de hasta 20 MB");
+      if (!file || !file.size || file.size > campusAttachmentMaxBytes) {
+        throw new Error(`Selecciona un archivo de hasta ${formatFileSize(campusAttachmentMaxBytes)}`);
+      }
       const contentBase64 = await new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
@@ -11173,7 +11179,8 @@ async function saveTeachingContent(button) {
     const response = await fetch(`/api/courses/${encodeURIComponent(course.id)}/teaching`, {
       method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
     });
-    const result = await readJsonResponse(response, "No se pudo guardar");
+    const result = await readJsonResponse(response, response.status === 413
+      ? "La petición de guardado es demasiado grande." : "No se pudo guardar");
     if (identity !== session) return;
     if (!response.ok) throw new Error(result.error || "No se pudo guardar");
     academicRoster.teaching = result;
@@ -20857,7 +20864,7 @@ function getCampusGroupFileAccept(category) {
 
 function getCampusGroupFileMaxBytes(category) {
   if (category === "documents" || category === "practiceSheets") {
-    return 20_000_000;
+    return campusAttachmentMaxBytes;
   }
   return 0;
 }
@@ -20879,7 +20886,7 @@ async function applyCampusGroupFileSelection(file, target = pendingCampusGroupFi
   if (maxBytes && Number(file.size || 0) > maxBytes) {
     if (pendingCampusGroupFileTarget === target) pendingCampusGroupFileTarget = null;
     throw new Error(
-      `El archivo supera el limite de ${formatFileSize(maxBytes)}. Para videos muy pesados conviene usar un enlace externo, pero los documentos y practicas ya admiten bastante mas tamano.`
+      `El archivo supera el límite de ${formatFileSize(maxBytes)}.`
     );
   }
   const group = loadCampusDraft(groupId) || state.campusGroups.find((item) => item.id === groupId) || null;
@@ -21167,7 +21174,8 @@ async function saveCampusGroupAndRender(draft) {
       body: JSON.stringify({ group: { title: draft.title, summary: draft.summary, modules, contentRevision: draft.contentRevision || 0 } }),
       signal: AbortSignal.timeout(60000)
     });
-    const payload = await readJsonResponse(response, "No se pudo leer la respuesta del grupo");
+    const payload = await readJsonResponse(response, response.status === 413
+      ? "La petición del grupo es demasiado grande." : "No se pudo leer la respuesta del grupo");
     if (session?.accountId !== accountId || epoch !== campusGroupSessionEpoch || !isAdminView()) return false;
     if (response.status !== 200 || !response.ok || payload.group?.id !== draft.id) throw new Error(payload.error || "No se pudo guardar el grupo interno");
     const current = loadCampusDraft(draft.id) || state.campusGroups.find(group => group.id === draft.id);
