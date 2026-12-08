@@ -98,28 +98,41 @@ async function createCampus({ teacher = false, applications = false, attachments
   });
   const exited = once(child, "exit");
   let logs = "";
+  let offlineProxy;
   child.stdout.on("data", (chunk) => { logs += chunk; });
   child.stderr.on("data", (chunk) => { logs += chunk; });
   async function close() {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
     await exited;
+    if (offlineProxy) await new Promise(resolve => offlineProxy.close(resolve));
     await rm(folder, { force: true, recursive: true });
   }
   try {
     await expect.poll(async () => {
       try { return (await fetch(`${baseURL}/healthz`)).status; } catch { return 0; }
     }, { timeout: 15_000 }).toBe(200);
+    if (attachments) {
+      // Keep large upload bodies off the Playwright interception channel while isolating external traffic.
+      offlineProxy = createServer(socket => socket.destroy()).listen(0, "127.0.0.1");
+      await once(offlineProxy, "listening");
+    }
   } catch (cause) {
     await close();
     throw new Error(`El servidor QA no arrancó: ${logs}`, { cause });
   }
-  return { baseURL, password, close, pid: child.pid, traceAttachments: attachments };
+  const proxy = offlineProxy && {
+    server: `http://127.0.0.1:${offlineProxy.address().port}`,
+    bypass: `127.0.0.1:${port}`
+  };
+  return { baseURL, password, close, proxy, pid: child.pid, traceAttachments: attachments };
 }
 
 async function openAs(browser, campus, user, options = {}) {
-  const context = await browser.newContext({ ...options, reducedMotion: "reduce", serviceWorkers: "block" });
-  await context.route("**/*", (route) => new URL(route.request().url()).origin === campus.baseURL
-    ? route.continue() : route.abort());
+  const context = await browser.newContext({ ...options, proxy: campus.proxy, reducedMotion: "reduce", serviceWorkers: "block" });
+  if (!campus.proxy) {
+    await context.route("**/*", (route) => new URL(route.request().url()).origin === campus.baseURL
+      ? route.continue() : route.abort());
+  }
   const page = await context.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
@@ -300,10 +313,15 @@ for (const { name, options } of profiles.slice(0, 2)) {
           await expect(admin.locator(".toast.error")).toHaveText(/25 MB/);
           continue;
         }
+        const started = performance.now();
         const saved = admin.waitForResponse(response => response.url().endsWith("/attachments-qa") && response.request().method() === "PUT");
         await practice.setInputFiles(path);
         expect((await saved).status()).toBe(200);
+        const responseMs = Math.round(performance.now() - started);
         await expect(practiceRow).toContainText(filename);
+        if (process.env.IZ_ATTACHMENT_TRACE === "1" || process.env.CI) {
+          console.log(`[attachment save ${name}] ${size} bytes, response ${responseMs} ms, rendered ${Math.round(performance.now() - started)} ms`);
+        }
         await verifyDownload(admin, practiceRow.getByRole("link", { name: "Descargar", exact: true }), await readFile(path));
       }
     } finally {
