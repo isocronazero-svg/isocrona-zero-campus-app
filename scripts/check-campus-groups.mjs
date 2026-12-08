@@ -230,6 +230,28 @@ try {
   assert.equal(await (await request(filePath, member)).text(), "QA file", "Rejection preserves the stored attachment");
 
 
+  const scopedGroup = { id: "group-scope-qa", title: "Límites por categoría", modules: [moduleFixture()] };
+  for (const [category, size, expectedStatus, maxBytes] of [
+    ["videos", 20_000_001, 413, 20_000_000],
+    ["links", 20_000_001, 413, 20_000_000],
+    ["videos", 20_000_000, 200],
+    ["links", 20_000_000, 200],
+    ["documents", 25_000_000, 200],
+    ["practiceSheets", 25_000_000, 200]
+  ]) {
+    const candidate = structuredClone(scopedGroup);
+    candidate.modules[0][category] = [{
+      id: "scope-file", title: "Archivo sintético", attachment: {
+        ...file, size, contentBase64: Buffer.alloc(size, 65).toString("base64")
+      }
+    }];
+    const response = await request(`/api/campus-groups/${scopedGroup.id}`, admin, "PUT", { group: candidate });
+    assert.equal(response.status, expectedStatus, `${category} with ${size} bytes`);
+    const result = await response.json();
+    if (expectedStatus === 200) scopedGroup.contentRevision = result.group.contentRevision;
+    else assert.equal(result.maxBytes, maxBytes);
+  }
+
   // Run the real frontend upload/save functions against the dedicated API, not a parallel uploader.
   Object.assign(context, {
     state: structuredClone(state), session: {accountId:"qa-admin"}, isAdminView: () => true,
@@ -390,6 +412,18 @@ try {
   admin = await login("admin@isocronazero.org");
   assert.equal(await (await request(filePath, admin)).text(), "QA file", "Attachments must survive restart");
   const restarted = await (await request("/api/state", admin)).json();
+  const beforeRead = (await (await request("/api/storage", admin)).json()).storage.updatedAt;
+  await delay(5);
+  assert.equal((await request("/api/state", admin)).status, 200);
+  const afterRead = (await (await request("/api/storage", admin)).json()).storage.updatedAt;
+  assert.equal(afterRead, beforeRead, "An unchanged admin inbox should not rewrite attachment bytes");
+  const combined = await (await request("/api/state?includeStorage=1", admin)).json();
+  assert.equal(combined.storage.updatedAt, beforeRead);
+  assert.deepEqual(combined.state.campusGroups, restarted.campusGroups);
+  const memberState = await (await request("/api/state?includeStorage=1", await login("lucia@isocronazero.org"))).json();
+  assert.ok(Array.isArray(memberState.campusGroups));
+  assert.equal(Object.hasOwn(memberState, "storage"), false, "Storage metadata remains admin-only");
+
   assert.equal(restarted.campusGroups.find((g) => g.id === group.id).modules.length, 3);
   reloadedGroup = restarted.campusGroups.find(g => g.id === group.id);
   assert.equal(reloadedGroup.summary, "Metadata after autosave");

@@ -4389,6 +4389,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (requestUrl.pathname === "/api/state" && req.method === "GET") {
+    if (!getSessionTokenFromRequest(req)) {
+      return sendJson(res, 401, { ok: false, error: "Inicia sesion para acceder al campus" });
+    }
     const state = readState();
     if (synchronizeAssociateStatuses(state)) {
       writeState(state);
@@ -4412,10 +4415,18 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (account.role === "admin" && !stateMode) {
+      const previousInbox = JSON.stringify(state.automationInbox || []);
       await materializeAutomationInboxSafely(state);
-      writeState(state);
+      // A read with the same inbox need not rewrite the SQLite state and its attachments.
+      if (JSON.stringify(state.automationInbox) !== previousInbox) {
+        writeState(state);
+      }
     }
-    return sendJson(res, 200, prepareStateForTransport(state, account));
+    const transportState = prepareStateForTransport(state, account);
+    if (account.role === "admin" && !stateMode && requestUrl.searchParams.get("includeStorage") === "1") {
+      return sendJson(res, 200, { state: transportState, storage: getStorageMeta() });
+    }
+    return sendJson(res, 200, transportState);
   }
 
   if (requestUrl.pathname === "/api/account/member-profile" && req.method === "POST") {
@@ -4446,12 +4457,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (requestUrl.pathname === "/api/session" && req.method === "GET") {
-    const state = readState();
-    const account = getAuthenticatedAccount(req, state);
+    const token = getSessionTokenFromRequest(req);
+    const account = token ? getAuthenticatedAccount(req, readState()) : null;
     if (!account) {
       return sendJson(res, 200, { ok: false, session: null });
     }
-    const token = getSessionTokenFromRequest(req);
     let platformRole = account.role === "admin" ? "admin" : "socio";
     let userId = "";
     let jwtToken = "";
@@ -4654,6 +4664,9 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      if (!getSessionTokenFromRequest(req)) {
+        return sendJson(res, 401, { ok: false, error: "Inicia sesion para continuar" });
+      }
       const state = readState();
       const account = getAuthenticatedAccount(req, state);
       if (!account) {
@@ -7098,14 +7111,16 @@ const server = http.createServer(async (req, res) => {
         moduleIds.add(module.id);
         const next = { id: module.id, title: module.title.trim(), summary: String(module.summary || "") };
         for (const category of categories) {
+          const maxAttachmentBytes = category === "documents" || category === "practiceSheets"
+            ? campusAttachmentMaxBytes : 20_000_000;
           if (!Array.isArray(module[category])) throw new Error("Lista de recursos invalida");
           const entryIds = new Set();
           next[category] = module[category].map((entry) => {
             if (!entry || typeof entry.id !== "string" || !entry.id.trim() || entryIds.has(entry.id)) throw new Error("Identificador de recurso invalido o duplicado");
             entryIds.add(entry.id);
             const attachment = entry.attachment;
-            if (attachment?.contentBase64 && Buffer.byteLength(String(attachment.contentBase64), "base64") > campusAttachmentMaxBytes) {
-              throw new PayloadTooLargeError(campusAttachmentMaxBytes);
+            if (attachment?.contentBase64 && Buffer.byteLength(String(attachment.contentBase64), "base64") > maxAttachmentBytes) {
+              throw new PayloadTooLargeError(maxAttachmentBytes);
             }
             if (attachment && !attachment.contentBase64 && (attachment.pendingUpload || !findCampusGroupEntry(current ? [current] : [], groupId, module.id, category, entry.id)?.attachment?.contentBase64)) {
               throw new Error(`Vuelve a seleccionar el archivo ${attachment.name || "pendiente"} antes de guardar`);

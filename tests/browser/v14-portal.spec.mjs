@@ -113,7 +113,7 @@ async function createCampus({ teacher = false, applications = false, attachments
     await close();
     throw new Error(`El servidor QA no arrancó: ${logs}`, { cause });
   }
-  return { baseURL, password, close };
+  return { baseURL, password, close, pid: child.pid };
 }
 
 async function openAs(browser, campus, user, options = {}) {
@@ -123,6 +123,20 @@ async function openAs(browser, campus, user, options = {}) {
   const page = await context.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
+  if (process.env.IZ_ATTACHMENT_TRACE === "1") {
+    const started = performance.now();
+    const trace = (event, request) => {
+      const url = new URL(request.url());
+      if (url.origin === campus.baseURL && url.pathname.startsWith("/api/")) {
+        console.log(`[attachment trace ${user} +${Math.round(performance.now() - started)}ms pid=${campus.pid}] ${event} ${request.method()} ${url.pathname}`);
+      }
+    };
+    page.on("request", request => trace("request", request));
+    page.on("response", response => trace(String(response.status()), response.request()));
+    page.on("requestfinished", request => trace("finished", request));
+    page.on("requestfailed", request => trace(request.failure()?.errorText || "failed", request));
+  }
+
   await page.goto(campus.baseURL);
   await page.locator("#loginEmail").fill(email(user));
   await page.locator("#loginPassword").fill(campus.password);

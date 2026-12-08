@@ -659,7 +659,7 @@ loginForm.addEventListener("submit", async (event) => {
     persistSession();
     viewRole = session.role === "admin" ? "admin" : "member-self";
     persistViewRole();
-    await refreshState({ resetUi: true });
+    await refreshState({ resetUi: true, includeStorage: session.role === "admin" });
     if (session.role === "admin") {
       await ensureAdminStateLoaded();
     }
@@ -5558,6 +5558,8 @@ async function refreshState(options = {}) {
     stateUrl.searchParams.set("mode", "preview");
     stateUrl.searchParams.set("memberId", state.selectedMemberId);
   }
+  const includeStorage = options.includeStorage === true && session?.role === "admin" && !stateUrl.searchParams.has("mode");
+  if (includeStorage) stateUrl.searchParams.set("includeStorage", "1");
   const stateResponse = await fetch(`${stateUrl.pathname}${stateUrl.search}`);
   let payload = null;
   try {
@@ -5580,14 +5582,14 @@ async function refreshState(options = {}) {
   }
   const activeView = hasLoaded && !options.resetUi ? state.activeView : null;
   const selectedAssociateId = hasLoaded && !options.resetUi ? state.selectedAssociateId : null;
-  state = normalizeState(payload);
+  state = normalizeState(includeStorage ? payload?.state ?? payload : payload);
   if (activeView) {
     state.activeView = activeView;
   }
   if (selectedAssociateId && (state.associates || []).some((associate) => associate.id === selectedAssociateId)) {
     state.selectedAssociateId = selectedAssociateId;
   }
-  storageMeta = await loadStorageMeta();
+  storageMeta = includeStorage && payload?.storage ? payload.storage : await loadStorageMeta();
 }
 
 async function ensureAdminStateLoaded() {
