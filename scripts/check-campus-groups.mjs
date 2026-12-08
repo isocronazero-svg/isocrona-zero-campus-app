@@ -419,6 +419,7 @@ try {
   assert.equal(afterRead, beforeRead, "An unchanged admin inbox should not rewrite attachment bytes");
   const adminLogin = await request("/api/login", "", "POST", { email: "admin@isocronazero.org", password, includeAdminState: true });
   assert.equal(adminLogin.status, 200);
+  assert.equal(adminLogin.headers.get("cache-control"), "private, no-store");
   const adminStartup = await adminLogin.json();
   assert.equal(adminStartup.storage.updatedAt, beforeRead, "Login with an unchanged inbox is read-only");
   assert.deepEqual(adminStartup.state.campusGroups, restarted.campusGroups);

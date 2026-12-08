@@ -4333,6 +4333,12 @@ const handleNotices = createNoticesHandler({ baseUrl: campusBaseUrl, readState, 
 const handleLiveTestLibrary = createLiveTestLibraryHandler({ readState, writeState, requireLiveHostAccount, readJsonBody, sendJson, sendJsonError,
   availableQuestions: state => filterTestZoneQuestionsForRequest(state, {}), normalizeTime: normalizeLiveTestQuestionTimeLimitSeconds });
 
+function requireAdminPasswordUpdated(res, account) {
+  if (account.role !== "admin" || !account.mustChangePassword) return true;
+  sendJson(res, 403, { ok: false, error: "Cambia la contrasena temporal antes de cargar el estado de administracion" });
+  return false;
+}
+
 const server = http.createServer(async (req, res) => {
   const requestUrl = new URL(req.url, `http://${req.headers.host}`);
   try {
@@ -4397,9 +4403,7 @@ const server = http.createServer(async (req, res) => {
       writeState(state);
     }
     const account = requireAuthenticatedAccount(req, res, state);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     const stateMode = String(requestUrl.searchParams.get("mode") || "").toLowerCase();
     if (account.role === "admin" && stateMode === "self" && account.memberId) {
       return sendJson(res, 200, prepareStateForTransport(buildMemberScopedState(state, account, account.memberId), account));
@@ -6518,9 +6522,7 @@ const server = http.createServer(async (req, res) => {
   if (requestUrl.pathname === "/api/state" && req.method === "POST") {
     const currentState = readState();
     const account = requireAuthenticatedAccount(req, res, currentState);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     try {
       const payload = await readJsonBody(req);
       const state =
@@ -6765,6 +6767,7 @@ const server = http.createServer(async (req, res) => {
         clearRequestSession(req);
         const token = createSessionToken(account, payload.rememberMe === true);
         setSessionCookie(res, token);
+        if (includeState) res.setHeader("Cache-Control", "private, no-store");
         return sendJson(res, 200, {
           ok: true,
           session: buildSessionPayload(account, token),
@@ -10322,9 +10325,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
   if (requestUrl.pathname === "/api/storage" && req.method === "GET") {
     const state = readState();
     const account = requireAdminAccount(req, res, state);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     return sendJson(res, 200, {
       ok: true,
       storage: getStorageMeta()
@@ -10334,9 +10335,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
   if (requestUrl.pathname === "/api/storage/export-state" && req.method === "GET") {
     const state = readState();
     const account = requireAdminAccount(req, res, state);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     const timestamp = new Date().toISOString().replaceAll(":", "-");
     res.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",

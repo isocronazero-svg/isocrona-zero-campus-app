@@ -660,6 +660,15 @@ loginForm.addEventListener("submit", async (event) => {
     persistSession();
     viewRole = session.role === "admin" ? "admin" : "member-self";
     persistViewRole();
+    if (session.role === "admin" && session.mustChangePassword) {
+      loginPassword.value = "";
+      state = structuredClone(fallbackState);
+      storageMeta = null;
+      passwordChangeStatus = "Tu cuenta usa una contrasena temporal. Actualizala para continuar.";
+      syncStatus = passwordChangeStatus;
+      render();
+      return;
+    }
     if (session.role === "admin" && payload.state && payload.storage) {
       state = normalizeState(payload.state);
       storageMeta = payload.storage;
@@ -4092,6 +4101,7 @@ document.addEventListener("submit", async (event) => {
       passwordChangeStatus = payload.message || "Contrasena actualizada correctamente.";
       await refreshState();
       applySessionToState();
+      syncStatus = "Datos cargados";
       showToast(payload.message || "Contrasena actualizada", "success");
       render();
     } catch (error) {
@@ -4904,18 +4914,24 @@ async function bootstrap() {
   });
 
   try {
-    await refreshState();
-    storageMeta = await loadStorageMeta();
-    restoreSession();
-    restoreViewRole();
-    applySessionToState();
-    restoreUiSnapshot();
-    if (isAdminSession() && isAdminView()) {
-      await ensureAdminStateLoaded();
+    if (session?.role === "admin" && session.mustChangePassword) {
+      passwordChangeStatus = "Tu cuenta usa una contrasena temporal. Actualizala para continuar.";
+      syncStatus = passwordChangeStatus;
+      hasLoaded = true;
+    } else {
+      await refreshState();
+      storageMeta = await loadStorageMeta();
+      restoreSession();
+      restoreViewRole();
+      applySessionToState();
+      restoreUiSnapshot();
+      if (isAdminSession() && isAdminView()) {
+        await ensureAdminStateLoaded();
+      }
+      saveUiSnapshot();
+      hasLoaded = true;
+      syncStatus = "Datos cargados";
     }
-    saveUiSnapshot();
-    hasLoaded = true;
-    syncStatus = "Datos cargados";
   } catch (error) {
     state = structuredClone(fallbackState);
     storageMeta = null;
@@ -5597,7 +5613,7 @@ async function refreshState(options = {}) {
 }
 
 async function ensureAdminStateLoaded() {
-  if (!isAdminSession() || !isAdminView()) {
+  if (!isAdminSession() || !isAdminView() || session.mustChangePassword) {
     return;
   }
   if ((state.associates?.length || 0) > 0 && (state.members?.length || 0) > 0) {

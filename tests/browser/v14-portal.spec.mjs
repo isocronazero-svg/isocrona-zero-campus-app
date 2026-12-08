@@ -18,7 +18,7 @@ function dayFromNow(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function createCampus({ teacher = false, applications = false, attachments = false } = {}) {
+async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false } = {}) {
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
   const port = portProbe.address().port;
@@ -43,7 +43,7 @@ async function createCampus({ teacher = false, applications = false, attachments
   };
   seed.accounts = Object.entries(users).map(([id, user]) => ({
     ...user, id: `account-${id}`, email: email(id), password, memberId: id,
-    role: user.role || "member", mustChangePassword: false
+    role: user.role || "member", mustChangePassword: id === "admin" && adminPasswordChange
   }));
   seed.members = seed.accounts.map(({ memberId, name, email, associateId }) => ({
     id: memberId, name, email, associateId, dni: "00000000T", certifications: []
@@ -153,6 +153,69 @@ const profiles = [
   { name: "Android emulado", browserName: "chromium", options: devices["Pixel 7"] },
   { name: "iPhone emulado", browserName: "webkit", options: devices["iPhone 13"] }
 ];
+
+test("administración carga el estado después del cambio obligatorio de contraseña", async ({ browser }) => {
+  const campus = await createCampus({ adminPasswordChange: true });
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    await context.route("**/*", route => new URL(route.request().url()).origin === campus.baseURL
+      ? route.continue() : route.abort());
+    const page = await context.newPage();
+    const adminReads = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/state" || path === "/api/storage") adminReads.push(path);
+    });
+    await page.goto(campus.baseURL);
+    await page.locator("#loginEmail").fill(email("admin"));
+    await page.locator("#loginPassword").fill(campus.password);
+    const loggedIn = page.waitForResponse(response => response.url().endsWith("/api/login"));
+    await page.locator('#loginForm button[type="submit"]').click();
+    const login = await loggedIn;
+    expect(login.status()).toBe(200);
+    const pending = await login.json();
+    expect(pending.session.mustChangePassword).toBe(true);
+    expect(pending.state).toBeUndefined();
+    expect(pending.storage).toBeUndefined();
+    await expect(page.locator("#passwordScreen")).toBeVisible();
+    // The guest bootstrap reads /api/state before submitting the login.
+    expect(adminReads).toEqual(["/api/state"]);
+    adminReads.length = 0;
+    await page.reload();
+    await expect(page.locator("#passwordScreen")).toBeVisible();
+    expect(adminReads).toEqual([]);
+    for (const path of ["/api/state", "/api/storage", "/api/storage/export-state"]) {
+      const denied = await page.request.get(campus.baseURL + path);
+      expect(denied.status()).toBe(403);
+      expect(await denied.json()).toMatchObject({ ok: false });
+    }
+
+    const newPassword = `Synthetic-Updated-${randomUUID()}`;
+    await page.locator("#currentPassword").fill(campus.password);
+    await page.locator("#newPassword").fill(newPassword);
+    await page.locator("#confirmPassword").fill(newPassword);
+    const changed = page.waitForResponse(response => response.url().endsWith("/api/account/change-password"));
+    const loaded = page.waitForResponse(response => response.url().endsWith("/api/state"));
+    await page.locator('#changePasswordForm button[type="submit"]').click();
+    expect((await changed).status()).toBe(200);
+    expect((await loaded).status()).toBe(200);
+    await expect(page.locator("#passwordScreen")).toBeHidden();
+    await expect(page.locator("#mainPanel")).toContainText("Bandeja operativa");
+
+    const normalLogin = await page.request.post(campus.baseURL + "/api/login", {
+      data: { email: email("admin"), password: newPassword, includeAdminState: true }
+    });
+    expect(normalLogin.status()).toBe(200);
+    expect(normalLogin.headers()["cache-control"]).toBe("private, no-store");
+    expect(await normalLogin.json()).toMatchObject({
+      session: { role: "admin", mustChangePassword: false },
+      state: { role: "admin" },
+      storage: { updatedAt: expect.any(String) }
+    });
+  } finally {
+    try { await context.close(); } finally { await campus.close(); }
+  }
+});
 
 for (const { name, options } of profiles.slice(0, 2)) {
   test(`límite de adjuntos del Campus (${name})`, async ({ browser }, testInfo) => {
