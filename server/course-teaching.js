@@ -1,4 +1,5 @@
 const { createHash, randomUUID } = require("node:crypto");
+const { campusAttachmentMaxBytes, campusAttachmentMaxBase64Bytes, payloadLimitBytes } = require("./http");
 const { canManageAssignedCourse } = require("./course-permissions");
 
 function teachingVersion(course) {
@@ -16,7 +17,7 @@ function createCourseTeachingHandler(deps) {
     try {
       if (!["GET", "PATCH"].includes(req.method) || (match[2] && req.method !== "GET")) return send(405, { error: "Metodo no permitido" });
       if (!deps.requireAuthenticatedAccount(req, res, deps.readState())) return true;
-      const payload = req.method === "PATCH" ? await deps.readJsonBody(req, 28_000_000) : null;
+      const payload = req.method === "PATCH" ? await deps.readJsonBody(req, payloadLimitBytes.campusSingleAttachmentJson) : null;
       const state = deps.readState();
       const account = deps.requireAuthenticatedAccount(req, res, state);
       if (!account) return true;
@@ -45,8 +46,10 @@ function createCourseTeachingHandler(deps) {
           if (payload.attachment) {
             const input = payload.attachment;
             const encoded = String(input.contentBase64 || "");
-            const bytes = Buffer.from(encoded, "base64");
-            if (!bytes.length || bytes.length > 20_000_000 || bytes.toString("base64") !== encoded) return send(400, { error: "Archivo invalido o superior a 20 MB" });
+            const bytes = encoded.length <= campusAttachmentMaxBase64Bytes ? Buffer.from(encoded, "base64") : null;
+            if (!bytes?.length || bytes.length > campusAttachmentMaxBytes || bytes.toString("base64") !== encoded) {
+              return send(400, { error: "Archivo inválido o superior a 25 MB" });
+            }
             attachment = { name: String(input.name || "documento").slice(0, 200), type: "application/octet-stream", size: bytes.length, contentBase64: encoded };
           }
           const id = existing?.id || `resource-${randomUUID()}`;

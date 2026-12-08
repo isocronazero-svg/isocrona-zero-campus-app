@@ -1,12 +1,17 @@
 const rateLimitBuckets = new Map();
 const rateLimitMaxBuckets = 20000;
 
+const campusAttachmentMaxBytes = 25_000_000;
+const campusAttachmentMaxBase64Bytes = 4 * Math.ceil(campusAttachmentMaxBytes / 3);
+
 const payloadLimitBytes = Object.freeze({
   small: 16 * 1024,
   registration: 32 * 1024,
   liveJoin: 32 * 1024,
   liveAttempt: 128 * 1024,
   testAttempt: 256 * 1024,
+  // Keep the existing allowance for JSON metadata on single-file Campus requests.
+  campusSingleAttachmentJson: campusAttachmentMaxBase64Bytes + 1_333_332,
   defaultJson: 100_000_000
 });
 
@@ -249,6 +254,8 @@ function sendJsonError(res, error, fallbackMessage, statusCode = 400) {
 
 module.exports = {
   PayloadTooLargeError,
+  campusAttachmentMaxBytes,
+  campusAttachmentMaxBase64Bytes,
   checkRateLimit,
   getClientIp,
   isPayloadTooLargeError,

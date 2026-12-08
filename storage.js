@@ -73,6 +73,35 @@ function readState() {
   return normalizeState(JSON.parse(row.value));
 }
 
+// Public reads still use the current SQLite row, without materializing unrelated attachments in Node.
+function readPublicBannerSettings() {
+  const row = db.prepare(`
+    SELECT value -> '$.settings.banners' AS banners,
+      value -> '$.settings.bannerDisplay' AS display,
+      value -> '$.settings.bannersRevision' AS revision
+    FROM app_state WHERE key = ?
+  `).get("campus_state");
+  if (!row) return readState().settings;
+  return {
+    banners: row.banners === null ? undefined : JSON.parse(row.banners),
+    bannerDisplay: row.display === null ? undefined : JSON.parse(row.display),
+    bannersRevision: row.revision === null ? undefined : JSON.parse(row.revision)
+  };
+}
+
+function readPublicCourseState() {
+  const rows = db.prepare(`
+    SELECT json_remove(course.value, '$.resources', '$.modules', '$.materials',
+      '$.sessions', '$.questionBank', '$.feedbackResponses', '$.enrollmentSubmissions') AS value
+    FROM app_state, json_each(app_state.value, '$.courses') AS course
+    WHERE app_state.key = ?
+  `).all("campus_state");
+  if (!rows.length && !db.prepare("SELECT 1 FROM app_state WHERE key = ?").get("campus_state")) {
+    return { courses: readState().courses };
+  }
+  return { courses: rows.map(row => normalizeCourse(JSON.parse(row.value))) };
+}
+
 function writeState(state) {
   ensureDataDir();
   const normalized = normalizeState(state);
@@ -1409,6 +1438,8 @@ module.exports = {
   stateBackupDir,
   stateSnapshotPath,
   readState,
+  readPublicBannerSettings,
+  readPublicCourseState,
   resetState,
   writeState
 };

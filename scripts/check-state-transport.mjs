@@ -352,6 +352,15 @@ async function main() {
       assert.equal(stored.enrollmentSubmissions[0].paymentProof.contentBase64, paymentProof.contentBase64);
     }
     const catalog = (await adminClient.request("GET", "/api/public-campus/courses")).body.courses;
+    const publicCatalog = await fetch(new URL("/api/public-campus/courses", baseUrl));
+    assert.equal(publicCatalog.status, 200);
+    assert.deepEqual((await publicCatalog.json()).courses, catalog);
+    assert.ok(!catalog.some(course => course.id === "member-only-course"));
+    const publicCourse = catalog.find(course => course.id === "past-open-course");
+    assert.equal(publicCourse.enrolledCount, 1);
+    assert.equal(publicCourse.waitingCount, 0);
+    assert.equal(publicCourse.seatsAvailable, 9);
+    assert.ok(!Object.hasOwn(publicCourse, "enrollmentSubmissions"));
     for (const id of ["past-open-course", "expired-explicit-course", "invalid-legacy-close"]) {
       assert.equal(catalog.find(c => c.id === id).enrollmentWindowOpen, false);
       assert.equal(catalog.find(c => c.id === id).enrollmentWindowState, "closed");

@@ -166,9 +166,12 @@ function enhanceForms() {
 }
 
 async function rememberStateResponse(response, target) {
-  if (!response?.ok || target.pathname !== "/api/state") return response;
+  const fromLogin = target.pathname === "/api/login";
+  if (!response?.ok || (!fromLogin && target.pathname !== "/api/state")) return response;
   try {
-    rememberState(await response.clone().json());
+    const payload = await response.clone().json();
+    if (fromLogin && !payload.state) return response;
+    rememberState(payload.state || payload);
     queueMicrotask(enhanceForms);
   } catch {
     // Do not disturb the main state request.

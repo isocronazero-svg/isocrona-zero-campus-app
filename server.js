@@ -17,6 +17,8 @@ const {
   getStorageDebugInfo,
   getStorageMeta,
   readState: readStoredState,
+  readPublicBannerSettings,
+  readPublicCourseState,
   resetState,
   writeState: writeStoredState
 } = require("./storage");
@@ -45,6 +47,8 @@ const {
   updateUser
 } = require("./db");
 const {
+  campusAttachmentMaxBytes,
+  campusAttachmentMaxBase64Bytes,
   checkRateLimit,
   getClientIp,
   PayloadTooLargeError,
@@ -4325,11 +4329,17 @@ const handleCourseSharedTest = createCourseSharedTestHandler({
 
 const handleQuestionBankImport = createQuestionBankImportHandler({ readState, writeState, requireAdminAccount, requireAuthenticatedAccount, readJsonBody, sendJson, sendJsonError });
 const handleQuestionContributions = createQuestionContributionsHandler({ readState, writeState, requireAdminAccount, requireAuthenticatedAccount, readJsonBody, sendJson, sendJsonError, buildQuestion: buildTestZoneQuestion });
-const handleBanners = createBannerHandler({ readState, writeState, requireAdminAccount, readJsonBody, sendJson, sendJsonError });
+const handleBanners = createBannerHandler({ readState, readPublicBannerSettings, writeState, requireAdminAccount, readJsonBody, sendJson, sendJsonError });
 
 const handleNotices = createNoticesHandler({ baseUrl: campusBaseUrl, readState, writeState, requireAuthenticatedAccount, requireAdminAccount, readJsonBody, sendJson, sendJsonError, appendActivity });
 const handleLiveTestLibrary = createLiveTestLibraryHandler({ readState, writeState, requireLiveHostAccount, readJsonBody, sendJson, sendJsonError,
   availableQuestions: state => filterTestZoneQuestionsForRequest(state, {}), normalizeTime: normalizeLiveTestQuestionTimeLimitSeconds });
+
+function requireAdminPasswordUpdated(res, account) {
+  if (account.role !== "admin" || !account.mustChangePassword) return true;
+  sendJson(res, 403, { ok: false, error: "Cambia la contrasena temporal antes de cargar el estado de administracion" });
+  return false;
+}
 
 const server = http.createServer(async (req, res) => {
   const requestUrl = new URL(req.url, `http://${req.headers.host}`);
@@ -4387,14 +4397,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (requestUrl.pathname === "/api/state" && req.method === "GET") {
+    if (!getSessionTokenFromRequest(req)) {
+      return sendJson(res, 401, { ok: false, error: "Inicia sesion para acceder al campus" });
+    }
     const state = readState();
     if (synchronizeAssociateStatuses(state)) {
       writeState(state);
     }
     const account = requireAuthenticatedAccount(req, res, state);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     const stateMode = String(requestUrl.searchParams.get("mode") || "").toLowerCase();
     if (account.role === "admin" && stateMode === "self" && account.memberId) {
       return sendJson(res, 200, prepareStateForTransport(buildMemberScopedState(state, account, account.memberId), account));
@@ -4410,8 +4421,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (account.role === "admin" && !stateMode) {
-      await materializeAutomationInboxSafely(state);
-      writeState(state);
+      if (await refreshAdminInbox(state)) writeState(state);
     }
     return sendJson(res, 200, prepareStateForTransport(state, account));
   }
@@ -4444,12 +4454,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (requestUrl.pathname === "/api/session" && req.method === "GET") {
-    const state = readState();
-    const account = getAuthenticatedAccount(req, state);
+    const token = getSessionTokenFromRequest(req);
+    const account = token ? getAuthenticatedAccount(req, readState()) : null;
     if (!account) {
       return sendJson(res, 200, { ok: false, session: null });
     }
-    const token = getSessionTokenFromRequest(req);
     let platformRole = account.role === "admin" ? "admin" : "socio";
     let userId = "";
     let jwtToken = "";
@@ -4652,6 +4661,9 @@ const server = http.createServer(async (req, res) => {
         }
       }
 
+      if (!getSessionTokenFromRequest(req)) {
+        return sendJson(res, 401, { ok: false, error: "Inicia sesion para continuar" });
+      }
       const state = readState();
       const account = getAuthenticatedAccount(req, state);
       if (!account) {
@@ -6512,9 +6524,7 @@ const server = http.createServer(async (req, res) => {
   if (requestUrl.pathname === "/api/state" && req.method === "POST") {
     const currentState = readState();
     const account = requireAuthenticatedAccount(req, res, currentState);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     try {
       const payload = await readJsonBody(req);
       const state =
@@ -6752,6 +6762,20 @@ const server = http.createServer(async (req, res) => {
       if (recoveryConfig.enabled && recoveryPassword.length >= 8) {
         applyRecoveryAdminAccessFromEnv();
       }
+      const completeLogin = async (account, state, stateChanged) => {
+        const includeState = payload.includeAdminState === true && account.role === "admin" && !account.mustChangePassword;
+        const inboxChanged = includeState && await refreshAdminInbox(state);
+        if (stateChanged || inboxChanged) writeState(state);
+        clearRequestSession(req);
+        const token = createSessionToken(account, payload.rememberMe === true);
+        setSessionCookie(res, token);
+        if (includeState) res.setHeader("Cache-Control", "private, no-store");
+        return sendJson(res, 200, {
+          ok: true,
+          session: buildSessionPayload(account, token),
+          ...(includeState ? { state: prepareStateForTransport(state, account), storage: getStorageMeta() } : {})
+        });
+      };
       let state = readState();
       let stateChanged = false;
       if (synchronizeAssociateStatuses(state)) {
@@ -6773,11 +6797,7 @@ const server = http.createServer(async (req, res) => {
           const ensured = ensureLegacyAccountForDbUser(latest, user, { password });
           const associate = (latest.associates || []).find(item => item.id === ensured.account.associateId);
           if (associate?.status === "Baja") return sendJson(res, 403, { ok: false, error: "Acceso bloqueado. Contacta con administración." });
-          writeState(latest);
-          clearRequestSession(req);
-          const token = createSessionToken(ensured.account, payload.rememberMe === true);
-          setSessionCookie(res, token);
-          return sendJson(res, 200, { ok: true, session: buildSessionPayload(ensured.account, token) });
+          return await completeLogin(ensured.account, latest, true);
         }
         // The database lookup yielded; never save the snapshot taken before it.
         state = readState();
@@ -6891,18 +6911,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      if (stateChanged) {
-        writeState(state);
-      }
-
-        clearRequestSession(req);
-        const token = createSessionToken(account, payload.rememberMe === true);
-        setSessionCookie(res, token);
-
-        return sendJson(res, 200, {
-          ok: true,
-          session: buildSessionPayload(account, token)
-        });
+      return await completeLogin(account, state, stateChanged);
       }
     )
   ) {
@@ -7000,10 +7009,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (requestUrl.pathname === "/api/public-campus/courses" && req.method === "GET") {
-    const state = readState();
     return sendJson(res, 200, {
       ok: true,
-      courses: getPublicCampusCourses(state)
+      courses: getPublicCampusCourses(readPublicCourseState())
     });
   }
 
@@ -7039,7 +7047,7 @@ const server = http.createServer(async (req, res) => {
   if (campusGroupContributionMatch && req.method === "POST") {
     if (!requireAuthenticatedAccount(req, res, readState())) return;
     try {
-      const payload = await readJsonBody(req, 28_000_000);
+      const payload = await readJsonBody(req, payloadLimitBytes.campusSingleAttachmentJson);
       const state = readState();
       const account = requireAuthenticatedAccount(req, res, state);
       if (!account) return;
@@ -7050,10 +7058,10 @@ const server = http.createServer(async (req, res) => {
       const module = (group.modules || []).find(item => item.id === payload.moduleId);
       if (!module) return sendJson(res, 404, { error: "Subgrupo no encontrado" });
       const encoded = String(payload.attachment?.contentBase64 || "");
-      const bytes = Buffer.from(encoded, "base64");
+      const bytes = encoded.length <= campusAttachmentMaxBase64Bytes ? Buffer.from(encoded, "base64") : null;
       const title = String(payload.title || "").trim();
-      if (!title || title.length > 200 || !bytes.length || bytes.length > 20_000_000 || bytes.toString("base64") !== encoded) {
-        return sendJson(res, 400, { error: "Indica titulo y archivo valido de hasta 20 MB" });
+      if (!title || title.length > 200 || !bytes?.length || bytes.length > campusAttachmentMaxBytes || bytes.toString("base64") !== encoded) {
+        return sendJson(res, 400, { error: "Indica un título y un archivo válido de hasta 25 MB" });
       }
       const attachment = { name: String(payload.attachment.name || "documento").slice(0, 200), type: "application/octet-stream", size: bytes.length, contentBase64: encoded };
       if (!/\.(pdf|png|jpe?g|txt|docx?|xlsx?|pptx?|zip)$/i.test(attachment.name)) {
@@ -7096,14 +7104,16 @@ const server = http.createServer(async (req, res) => {
         moduleIds.add(module.id);
         const next = { id: module.id, title: module.title.trim(), summary: String(module.summary || "") };
         for (const category of categories) {
+          const maxAttachmentBytes = category === "documents" || category === "practiceSheets"
+            ? campusAttachmentMaxBytes : 20_000_000;
           if (!Array.isArray(module[category])) throw new Error("Lista de recursos invalida");
           const entryIds = new Set();
           next[category] = module[category].map((entry) => {
             if (!entry || typeof entry.id !== "string" || !entry.id.trim() || entryIds.has(entry.id)) throw new Error("Identificador de recurso invalido o duplicado");
             entryIds.add(entry.id);
             const attachment = entry.attachment;
-            if (attachment?.contentBase64 && Buffer.byteLength(String(attachment.contentBase64), "base64") > 20_000_000) {
-              throw new PayloadTooLargeError(20_000_000);
+            if (attachment?.contentBase64 && Buffer.byteLength(String(attachment.contentBase64), "base64") > maxAttachmentBytes) {
+              throw new PayloadTooLargeError(maxAttachmentBytes);
             }
             if (attachment && !attachment.contentBase64 && (attachment.pendingUpload || !findCampusGroupEntry(current ? [current] : [], groupId, module.id, category, entry.id)?.attachment?.contentBase64)) {
               throw new Error(`Vuelve a seleccionar el archivo ${attachment.name || "pendiente"} antes de guardar`);
@@ -10316,9 +10326,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
   if (requestUrl.pathname === "/api/storage" && req.method === "GET") {
     const state = readState();
     const account = requireAdminAccount(req, res, state);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     return sendJson(res, 200, {
       ok: true,
       storage: getStorageMeta()
@@ -10328,9 +10336,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
   if (requestUrl.pathname === "/api/storage/export-state" && req.method === "GET") {
     const state = readState();
     const account = requireAdminAccount(req, res, state);
-    if (!account) {
-      return;
-    }
+    if (!account || !requireAdminPasswordUpdated(res, account)) return;
     const timestamp = new Date().toISOString().replaceAll(":", "-");
     res.writeHead(200, {
       "Content-Type": "application/json; charset=utf-8",
@@ -14601,6 +14607,13 @@ async function runAutomationEngine(state, options = {}) {
   });
   summary.inboxItems = state.automationInbox.length;
   return summary;
+}
+
+async function refreshAdminInbox(state) {
+  const previousInbox = JSON.stringify(state.automationInbox || []);
+  await materializeAutomationInboxSafely(state);
+  // A read with the same inbox need not rewrite the SQLite state and its attachments.
+  return JSON.stringify(state.automationInbox) !== previousInbox;
 }
 
 async function materializeAutomationInboxSafely(state) {

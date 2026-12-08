@@ -27,6 +27,7 @@ const storage = new Map();
 const fields = { campusGroupSummary: { value: "" }, campusGroupModuleSummary: { value: "" } };
 const row = { dataset: { entryId: "visible" }, querySelector: (selector) => ({ value: selector.includes('="title"') ? "Editado" : "" }) };
 const context = vm.createContext({
+  campusAttachmentMaxBytes: Number(app.match(/const campusAttachmentMaxBytes = ([\d_]+);/)[1].replaceAll("_", "")),
   session: {accountId:"qa-admin"}, campusGroupPendingUploads: 0,
   campusGroupAutosaveIds: new Set(), campusGroupAutosaveRunning: false, campusGroupSessionEpoch: 0,
   campusGroupPendingFileReads: new Set(),
@@ -218,6 +219,38 @@ try {
   const tooLarge = await fetch(base + endpoint, { method: "PUT", headers: { Cookie: admin, "Content-Type": "application/json" }, body: JSON.stringify({ padding: "x".repeat(40_000_001) }) });
   assert.equal(tooLarge.status, 413);
   assert.equal(tooLarge.headers.get("cache-control"), "no-store");
+  assert.equal((await tooLarge.json()).maxBytes, 40_000_000);
+  const oversizedFile = structuredClone(saved);
+  oversizedFile.modules[2].documents[0].attachment = {
+    ...file, size: 1, contentBase64: Buffer.alloc(25_000_001, 65).toString("base64")
+  };
+  const perFileRejection = await request(endpoint, admin, "PUT", { group: oversizedFile });
+  assert.equal(perFileRejection.status, 413, "Check actual bytes, even with a false size field");
+  assert.equal((await perFileRejection.json()).maxBytes, 25_000_000);
+  assert.equal(await (await request(filePath, member)).text(), "QA file", "Rejection preserves the stored attachment");
+
+
+  const scopedGroup = { id: "group-scope-qa", title: "Límites por categoría", modules: [moduleFixture()] };
+  for (const [category, size, expectedStatus, maxBytes] of [
+    ["videos", 20_000_001, 413, 20_000_000],
+    ["links", 20_000_001, 413, 20_000_000],
+    ["videos", 20_000_000, 200],
+    ["links", 20_000_000, 200],
+    ["documents", 25_000_000, 200],
+    ["practiceSheets", 25_000_000, 200]
+  ]) {
+    const candidate = structuredClone(scopedGroup);
+    candidate.modules[0][category] = [{
+      id: "scope-file", title: "Archivo sintético", attachment: {
+        ...file, size, contentBase64: Buffer.alloc(size, 65).toString("base64")
+      }
+    }];
+    const response = await request(`/api/campus-groups/${scopedGroup.id}`, admin, "PUT", { group: candidate });
+    assert.equal(response.status, expectedStatus, `${category} with ${size} bytes`);
+    const result = await response.json();
+    if (expectedStatus === 200) scopedGroup.contentRevision = result.group.contentRevision;
+    else assert.equal(result.maxBytes, maxBytes);
+  }
 
   // Run the real frontend upload/save functions against the dedicated API, not a parallel uploader.
   Object.assign(context, {
@@ -379,6 +412,25 @@ try {
   admin = await login("admin@isocronazero.org");
   assert.equal(await (await request(filePath, admin)).text(), "QA file", "Attachments must survive restart");
   const restarted = await (await request("/api/state", admin)).json();
+  const beforeRead = (await (await request("/api/storage", admin)).json()).storage.updatedAt;
+  await delay(5);
+  assert.equal((await request("/api/state", admin)).status, 200);
+  const afterRead = (await (await request("/api/storage", admin)).json()).storage.updatedAt;
+  assert.equal(afterRead, beforeRead, "An unchanged admin inbox should not rewrite attachment bytes");
+  const adminLogin = await request("/api/login", "", "POST", { email: "admin@isocronazero.org", password, includeAdminState: true });
+  assert.equal(adminLogin.status, 200);
+  assert.equal(adminLogin.headers.get("cache-control"), "private, no-store");
+  const adminStartup = await adminLogin.json();
+  assert.equal(adminStartup.storage.updatedAt, beforeRead, "Login with an unchanged inbox is read-only");
+  assert.deepEqual(adminStartup.state.campusGroups, restarted.campusGroups);
+  assert.ok(!JSON.stringify(adminStartup.state).includes(file.contentBase64));
+  const memberLogin = await request("/api/login", "", "POST", { email: "lucia@isocronazero.org", password, includeAdminState: true });
+  assert.equal(memberLogin.status, 200);
+  const memberStartup = await memberLogin.json();
+  assert.equal(Object.hasOwn(memberStartup, "state"), false, "The option does not grant member access to full state");
+  assert.equal(Object.hasOwn(memberStartup, "storage"), false);
+
+
   assert.equal(restarted.campusGroups.find((g) => g.id === group.id).modules.length, 3);
   reloadedGroup = restarted.campusGroups.find(g => g.id === group.id);
   assert.equal(reloadedGroup.summary, "Metadata after autosave");

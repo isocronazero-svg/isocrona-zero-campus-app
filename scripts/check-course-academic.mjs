@@ -336,6 +336,17 @@ async function checkInstructorAcademic(admin, member, anonymous, baseUrl) {
     assert.equal((await client.request("GET", teachingPath, undefined, true)).status, client === member ? 403 : 401);
   }
   assert.equal((await memberTeacher.request("GET", "/api/courses/course-2/teaching", undefined, true)).status, 403);
+  const oversizedAttachment = { name: "oversize.txt", contentBase64: Buffer.alloc(25_000_001, 65).toString("base64") };
+  const oversizedCourse = await memberTeacher.request("PATCH", teachingPath, {
+    action: "resource", version: initialTeaching.version, title: "Demasiado grande", attachment: oversizedAttachment
+  }, true);
+  assert.equal(oversizedCourse.status, 400);
+  assert.match(oversizedCourse.body.error, /25 MB/);
+  const oversizedContribution = await memberTeacher.request("POST", "/api/campus-groups/teacher-group/documents", {
+    moduleId: "qa-module", title: "Demasiado grande", attachment: oversizedAttachment
+  }, true);
+  assert.equal(oversizedContribution.status, 400);
+  assert.match(oversizedContribution.body.error, /25 MB/);
   const uploaded = (await memberTeacher.request("PATCH", teachingPath, { action: "resource", version: initialTeaching.version,
     title: "Documento ficticio", attachment: { name: "qa.txt", contentBase64: Buffer.from("Synthetic teaching file").toString("base64") } })).body;
   assert.equal(uploaded.resources.length, initialTeaching.resources.length + 1);
@@ -366,6 +377,11 @@ async function checkInstructorAcademic(admin, member, anonymous, baseUrl) {
   const contribution = { moduleId: "qa-module", title: "Aportacion QA", attachment: {
     name: "group.txt", contentBase64: Buffer.from("Group synthetic file").toString("base64") } };
   assert.equal((await memberTeacher.request("POST", "/api/campus-groups/teacher-group/documents", contribution)).status, 201);
+  const wrongFormat = { ...contribution, attachment: { ...contribution.attachment, name: "qa.svg" } };
+  assert.match((await memberTeacher.request("POST", "/api/campus-groups/teacher-group/documents", wrongFormat, true)).body.error, /Formato no permitido/);
+  const badBase64 = { ...contribution, attachment: { ...contribution.attachment, contentBase64: "a===" } };
+  assert.equal((await memberTeacher.request("POST", "/api/campus-groups/teacher-group/documents", badBase64, true)).status, 400);
+
   assert.equal((await memberTeacher.request("POST", "/api/campus-groups/foreign-group/documents", contribution, true)).status, 403);
   assert.equal((await member.request("POST", "/api/campus-groups/teacher-group/documents", contribution, true)).status, 403);
   const firstEditor = findCourse((await admin.request("GET", "/api/state")).body, "course-attendance");
