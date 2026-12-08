@@ -141,12 +141,14 @@ function trackCourseSelection(event) {
 }
 
 async function transformResponse(response, target) {
-  if (!response?.ok || target.pathname !== "/api/state") return response;
+  const fromLogin = target.pathname === "/api/login";
+  if (!response?.ok || (!fromLogin && target.pathname !== "/api/state")) return response;
   const contentType = String(response.headers.get("content-type") || "");
   if (!contentType.includes("application/json")) return response;
   try {
     const payload = await response.clone().json();
-    const adapted = adaptStatePricing(payload);
+    if (fromLogin && !payload.state) return response;
+    const adapted = fromLogin ? { ...payload, state: adaptStatePricing(payload.state) } : adaptStatePricing(payload);
     const headers = new Headers(response.headers);
     headers.set("content-type", "application/json; charset=utf-8");
     return new Response(JSON.stringify(adapted), {

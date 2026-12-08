@@ -417,12 +417,6 @@ try {
   assert.equal((await request("/api/state", admin)).status, 200);
   const afterRead = (await (await request("/api/storage", admin)).json()).storage.updatedAt;
   assert.equal(afterRead, beforeRead, "An unchanged admin inbox should not rewrite attachment bytes");
-  const combined = await (await request("/api/state?includeStorage=1", admin)).json();
-  assert.equal(combined.storage.updatedAt, beforeRead);
-  assert.deepEqual(combined.state.campusGroups, restarted.campusGroups);
-  const memberState = await (await request("/api/state?includeStorage=1", await login("lucia@isocronazero.org"))).json();
-  assert.ok(Array.isArray(memberState.campusGroups));
-  assert.equal(Object.hasOwn(memberState, "storage"), false, "Storage metadata remains admin-only");
   const adminLogin = await request("/api/login", "", "POST", { email: "admin@isocronazero.org", password, includeAdminState: true });
   assert.equal(adminLogin.status, 200);
   const adminStartup = await adminLogin.json();

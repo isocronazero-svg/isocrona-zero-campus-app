@@ -121,7 +121,7 @@ async function rememberSessionResponse(response, pathname) {
 }
 
 async function rewriteStateResponse(response, method, pathname) {
-  if (!response?.ok || pathname !== "/api/state" || !identity) return response;
+  if (!response?.ok || !identity || !["/api/state", "/api/login"].includes(pathname)) return response;
   try {
     const payload = await response.clone().json();
     let ui = {};

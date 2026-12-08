@@ -4417,11 +4417,7 @@ const server = http.createServer(async (req, res) => {
     if (account.role === "admin" && !stateMode) {
       if (await refreshAdminInbox(state)) writeState(state);
     }
-    const transportState = prepareStateForTransport(state, account);
-    if (account.role === "admin" && !stateMode && requestUrl.searchParams.get("includeStorage") === "1") {
-      return sendJson(res, 200, { state: transportState, storage: getStorageMeta() });
-    }
-    return sendJson(res, 200, transportState);
+    return sendJson(res, 200, prepareStateForTransport(state, account));
   }
 
   if (requestUrl.pathname === "/api/account/member-profile" && req.method === "POST") {

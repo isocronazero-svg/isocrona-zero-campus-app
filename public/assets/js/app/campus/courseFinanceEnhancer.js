@@ -291,9 +291,11 @@ function injectTreasuryPermission(target, init) {
 }
 
 async function rememberStateResponse(response, target) {
-  if (!response?.ok || target.pathname !== "/api/state") return response;
+  const fromLogin = target.pathname === "/api/login";
+  if (!response?.ok || (!fromLogin && target.pathname !== "/api/state")) return response;
   try {
     const payload = await response.clone().json();
+    if (fromLogin && !payload.state) return response;
     rememberState(payload.state || payload);
     queueMicrotask(enhanceUi);
   } catch {
