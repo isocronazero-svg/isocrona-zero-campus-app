@@ -79,10 +79,10 @@ async function request(path, { method = "GET", body, status = 200, authorization
   return { result, ms: Math.round(performance.now() - started), cookie: response.headers.getSetCookie().map(value => value.split(";")[0]).join("; ") };
 }
 
-async function login() {
-  const response = await request("/api/login", { method: "POST", body: { email, password }, authorization: "" });
+async function login(includeAdminState = false) {
+  const response = await request("/api/login", { method: "POST", body: { email, password, includeAdminState }, authorization: "" });
   cookie = response.cookie;
-  return response.ms;
+  return response;
 }
 
 function fixture(index) {
@@ -136,9 +136,10 @@ try {
   for (const [path, status] of [["/api/public-campus/courses", 200], ["/api/auth/me", 401], ["/api/session", 200], ["/api/state", 401], ["/api/session", 200]]) {
     anonymousMs.push((await request(path, { status, authorization: "" })).ms);
   }
-  const loginMs = await login();
-  const stateResponse = await request("/api/state?includeStorage=1");
-  const storageMs = stateResponse.result.storage ? 0 : (await request("/api/storage")).ms;
+  const loginResponse = await login(true);
+  const stateFromLogin = Boolean(loginResponse.result.state);
+  const stateResponse = stateFromLogin ? loginResponse : await request("/api/state");
+  const storageMs = stateFromLogin ? 0 : (await request("/api/storage")).ms;
   const group = (stateResponse.result.state || stateResponse.result).campusGroups.find(item => item.id === "capacity-group");
   const { attachment, sha } = fixture(4);
   group.modules[0].practiceSheets.push({ id: "capacity-practice", title: attachment.name, attachment });
@@ -150,7 +151,7 @@ try {
   const concurrentDownloadMs = await Promise.all([verify(downloads[0]), verify(entry)]);
   const concurrentWallMs = Math.round(performance.now() - concurrentStart);
   footprint("accumulated", { wallMs: Math.round(performance.now() - journeyStart),
-    teachingTimes, anonymousMs, loginMs, adminStateMs: stateResponse.ms,
+    teachingTimes, anonymousMs, loginMs: loginResponse.ms, adminStateMs: stateFromLogin ? 0 : stateResponse.ms,
     storageMs, practiceUploadMs: practice.ms, practiceDownloadMs, concurrentDownloadMs, concurrentWallMs });
 
   const destination = join(root, "restored");

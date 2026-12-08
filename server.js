@@ -4415,12 +4415,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (account.role === "admin" && !stateMode) {
-      const previousInbox = JSON.stringify(state.automationInbox || []);
-      await materializeAutomationInboxSafely(state);
-      // A read with the same inbox need not rewrite the SQLite state and its attachments.
-      if (JSON.stringify(state.automationInbox) !== previousInbox) {
-        writeState(state);
-      }
+      if (await refreshAdminInbox(state)) writeState(state);
     }
     const transportState = prepareStateForTransport(state, account);
     if (account.role === "admin" && !stateMode && requestUrl.searchParams.get("includeStorage") === "1") {
@@ -6767,6 +6762,19 @@ const server = http.createServer(async (req, res) => {
       if (recoveryConfig.enabled && recoveryPassword.length >= 8) {
         applyRecoveryAdminAccessFromEnv();
       }
+      const completeLogin = async (account, state, stateChanged) => {
+        const includeState = payload.includeAdminState === true && account.role === "admin" && !account.mustChangePassword;
+        const inboxChanged = includeState && await refreshAdminInbox(state);
+        if (stateChanged || inboxChanged) writeState(state);
+        clearRequestSession(req);
+        const token = createSessionToken(account, payload.rememberMe === true);
+        setSessionCookie(res, token);
+        return sendJson(res, 200, {
+          ok: true,
+          session: buildSessionPayload(account, token),
+          ...(includeState ? { state: prepareStateForTransport(state, account), storage: getStorageMeta() } : {})
+        });
+      };
       let state = readState();
       let stateChanged = false;
       if (synchronizeAssociateStatuses(state)) {
@@ -6788,11 +6796,7 @@ const server = http.createServer(async (req, res) => {
           const ensured = ensureLegacyAccountForDbUser(latest, user, { password });
           const associate = (latest.associates || []).find(item => item.id === ensured.account.associateId);
           if (associate?.status === "Baja") return sendJson(res, 403, { ok: false, error: "Acceso bloqueado. Contacta con administración." });
-          writeState(latest);
-          clearRequestSession(req);
-          const token = createSessionToken(ensured.account, payload.rememberMe === true);
-          setSessionCookie(res, token);
-          return sendJson(res, 200, { ok: true, session: buildSessionPayload(ensured.account, token) });
+          return await completeLogin(ensured.account, latest, true);
         }
         // The database lookup yielded; never save the snapshot taken before it.
         state = readState();
@@ -6906,18 +6910,7 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      if (stateChanged) {
-        writeState(state);
-      }
-
-        clearRequestSession(req);
-        const token = createSessionToken(account, payload.rememberMe === true);
-        setSessionCookie(res, token);
-
-        return sendJson(res, 200, {
-          ok: true,
-          session: buildSessionPayload(account, token)
-        });
+      return await completeLogin(account, state, stateChanged);
       }
     )
   ) {
@@ -14618,6 +14611,13 @@ async function runAutomationEngine(state, options = {}) {
   });
   summary.inboxItems = state.automationInbox.length;
   return summary;
+}
+
+async function refreshAdminInbox(state) {
+  const previousInbox = JSON.stringify(state.automationInbox || []);
+  await materializeAutomationInboxSafely(state);
+  // A read with the same inbox need not rewrite the SQLite state and its attachments.
+  return JSON.stringify(state.automationInbox) !== previousInbox;
 }
 
 async function materializeAutomationInboxSafely(state) {

@@ -644,7 +644,8 @@ loginForm.addEventListener("submit", async (event) => {
       body: JSON.stringify({
         email: loginEmail.value.trim(),
         password: loginPassword.value,
-        rememberMe: document.getElementById("loginRememberMe").checked
+        rememberMe: document.getElementById("loginRememberMe").checked,
+        includeAdminState: true
       })
     });
 
@@ -659,7 +660,12 @@ loginForm.addEventListener("submit", async (event) => {
     persistSession();
     viewRole = session.role === "admin" ? "admin" : "member-self";
     persistViewRole();
-    await refreshState({ resetUi: true, includeStorage: session.role === "admin" });
+    if (session.role === "admin" && payload.state && payload.storage) {
+      state = normalizeState(payload.state);
+      storageMeta = payload.storage;
+    } else {
+      await refreshState({ resetUi: true, includeStorage: session.role === "admin" });
+    }
     if (session.role === "admin") {
       await ensureAdminStateLoaded();
     }

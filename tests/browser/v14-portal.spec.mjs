@@ -113,7 +113,7 @@ async function createCampus({ teacher = false, applications = false, attachments
     await close();
     throw new Error(`El servidor QA no arrancó: ${logs}`, { cause });
   }
-  return { baseURL, password, close, pid: child.pid };
+  return { baseURL, password, close, pid: child.pid, traceAttachments: attachments };
 }
 
 async function openAs(browser, campus, user, options = {}) {
@@ -123,7 +123,7 @@ async function openAs(browser, campus, user, options = {}) {
   const page = await context.newPage();
   const browserErrors = [];
   page.on("pageerror", (error) => browserErrors.push(error.message));
-  if (process.env.IZ_ATTACHMENT_TRACE === "1") {
+  if (process.env.IZ_ATTACHMENT_TRACE === "1" || (Boolean(process.env.CI) && campus.traceAttachments)) {
     const started = performance.now();
     const trace = (event, request) => {
       const url = new URL(request.url());

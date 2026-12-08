@@ -423,6 +423,18 @@ try {
   const memberState = await (await request("/api/state?includeStorage=1", await login("lucia@isocronazero.org"))).json();
   assert.ok(Array.isArray(memberState.campusGroups));
   assert.equal(Object.hasOwn(memberState, "storage"), false, "Storage metadata remains admin-only");
+  const adminLogin = await request("/api/login", "", "POST", { email: "admin@isocronazero.org", password, includeAdminState: true });
+  assert.equal(adminLogin.status, 200);
+  const adminStartup = await adminLogin.json();
+  assert.equal(adminStartup.storage.updatedAt, beforeRead, "Login with an unchanged inbox is read-only");
+  assert.deepEqual(adminStartup.state.campusGroups, restarted.campusGroups);
+  assert.ok(!JSON.stringify(adminStartup.state).includes(file.contentBase64));
+  const memberLogin = await request("/api/login", "", "POST", { email: "lucia@isocronazero.org", password, includeAdminState: true });
+  assert.equal(memberLogin.status, 200);
+  const memberStartup = await memberLogin.json();
+  assert.equal(Object.hasOwn(memberStartup, "state"), false, "The option does not grant member access to full state");
+  assert.equal(Object.hasOwn(memberStartup, "storage"), false);
+
 
   assert.equal(restarted.campusGroups.find((g) => g.id === group.id).modules.length, 3);
   reloadedGroup = restarted.campusGroups.find(g => g.id === group.id);
