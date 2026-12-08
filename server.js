@@ -17,6 +17,8 @@ const {
   getStorageDebugInfo,
   getStorageMeta,
   readState: readStoredState,
+  readPublicBannerSettings,
+  readPublicCourseState,
   resetState,
   writeState: writeStoredState
 } = require("./storage");
@@ -4327,7 +4329,7 @@ const handleCourseSharedTest = createCourseSharedTestHandler({
 
 const handleQuestionBankImport = createQuestionBankImportHandler({ readState, writeState, requireAdminAccount, requireAuthenticatedAccount, readJsonBody, sendJson, sendJsonError });
 const handleQuestionContributions = createQuestionContributionsHandler({ readState, writeState, requireAdminAccount, requireAuthenticatedAccount, readJsonBody, sendJson, sendJsonError, buildQuestion: buildTestZoneQuestion });
-const handleBanners = createBannerHandler({ readState, writeState, requireAdminAccount, readJsonBody, sendJson, sendJsonError });
+const handleBanners = createBannerHandler({ readState, readPublicBannerSettings, writeState, requireAdminAccount, readJsonBody, sendJson, sendJsonError });
 
 const handleNotices = createNoticesHandler({ baseUrl: campusBaseUrl, readState, writeState, requireAuthenticatedAccount, requireAdminAccount, readJsonBody, sendJson, sendJsonError, appendActivity });
 const handleLiveTestLibrary = createLiveTestLibraryHandler({ readState, writeState, requireLiveHostAccount, readJsonBody, sendJson, sendJsonError,
@@ -7007,10 +7009,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (requestUrl.pathname === "/api/public-campus/courses" && req.method === "GET") {
-    const state = readState();
     return sendJson(res, 200, {
       ok: true,
-      courses: getPublicCampusCourses(state)
+      courses: getPublicCampusCourses(readPublicCourseState())
     });
   }
 

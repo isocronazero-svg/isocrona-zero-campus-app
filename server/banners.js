@@ -61,7 +61,7 @@ function createBannerHandler(deps) {
     res.setHeader('Cache-Control', 'no-store');
     try {
       if (isPublic && req.method === 'GET') {
-        const snapshot = bannerSnapshot(deps.readState());
+        const snapshot = bannerSnapshot({ settings: deps.readPublicBannerSettings() });
         const banners = snapshot.display.enabled ? snapshot.banners.filter(item => item.enabled) : [];
         deps.sendJson(res, 200, { ok:true, banners, display:snapshot.display, revision:snapshot.revision });
       } else if (isAdmin && ['GET','PUT'].includes(req.method)) {
