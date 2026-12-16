@@ -257,18 +257,21 @@ async function assertIssuedDiplomaSurvivesAutomation(baseUrl) {
 
   const degradedState = emittedStateResponse.body;
   const degradedCourse = (degradedState.courses || []).find((course) => course.id === courseId);
-  degradedCourse.attendance[memberId] = 0;
-  degradedCourse.evaluations[memberId] = "No apto";
   degradedCourse.diplomaReady = [];
+  const downgrade = await admin.request("PATCH", `/api/courses/${courseId}/members/${memberId}/academic`,
+    { attendance: 0, evaluation: "No apto" });
+  assert.equal(downgrade.body?.ok, true, "La corrección del acta se guarda en el endpoint académico");
 
   const saveDegradedState = await admin.post("/api/state", degradedState);
-  assert.equal(saveDegradedState.body?.ok, true, "El estado degradado debe guardarse");
+  assert.equal(saveDegradedState.body?.ok, true, "El formulario con el estado antiguo debe guardarse sin revertir el acta");
 
   const automationRun = await admin.post("/api/automation/run", {});
   assert.equal(automationRun.body?.ok, true, "La automatizacion manual debe ejecutarse");
 
   const finalStateResponse = await admin.get("/api/state");
   const finalCourse = (finalStateResponse.body?.courses || []).find((course) => course.id === courseId);
+  assert.equal(finalCourse?.attendance?.[memberId], 0);
+  assert.equal(finalCourse?.evaluations?.[memberId], "No apto");
   assert.ok(
     finalCourse?.diplomaReady?.includes(memberId),
     "Un diploma ya emitido debe seguir en diplomaReady tras degradar requisitos y ejecutar automatizacion"
