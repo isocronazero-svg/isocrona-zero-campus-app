@@ -254,6 +254,7 @@ let journeyReport = null;
 let journeyReportRequest = null;
 let journeyReportFilters = {courseId:"",type:"",q:"",order:"asc"};
 let academicBusy = false;
+const academicNeedsRefresh = new Set();
 let campusGroupAutosaveIds = new Set();
 let campusGroupAutosaveRunning = false;
 let campusGroupSessionEpoch = 0;
@@ -1365,7 +1366,7 @@ document.addEventListener("click", async (event) => {
       campusSectionMode = "courses";
       coursesSectionMode = "workbench";
       courseWorkbenchMode = "students";
-      syncStatus = "Alumnado actualizado";
+      syncStatus = academicRoster?.teachingError ? "Alumnado actualizado. No se pudo cargar la documentación." : "Alumnado actualizado";
     } catch (error) {
       if (identity === session) { syncStatus = error.message; showToast(syncStatus, "error"); }
     } finally {
@@ -1378,14 +1379,19 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
-  if (["academic-present", "academic-absent", "academic-advanced", "academic-close", "academic-all-present", "academic-close-all"].includes(action) && courseId) {
+  if (["academic-present", "academic-absent", "academic-pass", "academic-fail", "academic-advanced", "academic-close", "academic-all-present", "academic-all-pass", "academic-close-all"].includes(action) && courseId) {
     if (!canManageCourseAcademic(state.courses.find(item => item.id === courseId)) || academicBusy) return;
-    if (action.endsWith("all") || action === "academic-all-present") {
-      if (!window.confirm(action === "academic-all-present" ? "¿Marcar a todos los inscritos con 100% y Apto? No afecta a la espera." : "¿Validar el cierre de los inscritos que cumplan todos los requisitos?")) return;
-    }
+    const confirmation = {
+      "academic-all-present": "¿Registrar un 100% de asistencia para todos los inscritos? No cambia la evaluación.",
+      "academic-all-pass": "¿Marcar Apto a todos los inscritos? No modifica la asistencia ni valida el cierre del curso.",
+      "academic-close-all": "¿Validar el cierre de los inscritos que cumplan todos los requisitos?"
+    }[action];
+    if (confirmation && !window.confirm(confirmation)) return;
     const card = actionTarget.closest("[data-academic-student]");
-    const changes = action === "academic-present" || action === "academic-all-present" ? { attendance: 100, evaluation: "Apto" }
-      : action === "academic-absent" ? { attendance: 0, evaluation: "No apto" }
+    const changes = action === "academic-present" || action === "academic-all-present" ? { attendance: 100 }
+      : action === "academic-absent" ? { attendance: 0 }
+      : (action === "academic-pass" || action === "academic-all-pass") ? { evaluation: "Apto" }
+      : action === "academic-fail" ? { evaluation: "No apto" }
       : action === "academic-advanced" ? { attendance: card.querySelector("[data-academic-attendance]").value, evaluation: card.querySelector("[data-academic-evaluation]").value } : null;
     await invokeCourseAcademicAction(courseId, memberId || "", changes);
     return;
@@ -3370,24 +3376,13 @@ function requestCourseCancellationDetails() {
     const sequence = [0, 50, 75, 100];
     const current = Number(course.attendance?.[memberId] || 0);
     const nextValue = sequence[(sequence.indexOf(current) + 1) % sequence.length];
-    await invokeJsonAction(
-      `/api/courses/${encodeURIComponent(courseId)}/members/${encodeURIComponent(memberId)}/academic`,
-      { attendance: nextValue },
-      `Asistencia actualizada para ${member.name}`,
-      "PATCH"
-    );
+    await invokeCourseAcademicAction(courseId, memberId, { attendance: nextValue });
     return;
   }
 
   if (action === "set-member-attendance" && isAdminSession() && courseId && memberId) {
-    const member = findMember(memberId);
     const nextValue = Number(actionTarget.dataset.value || 0);
-    await invokeJsonAction(
-      `/api/courses/${encodeURIComponent(courseId)}/members/${encodeURIComponent(memberId)}/academic`,
-      { attendance: nextValue },
-      member ? `Asistencia actualizada para ${member.name}` : "Asistencia actualizada",
-      "PATCH"
-    );
+    await invokeCourseAcademicAction(courseId, memberId, { attendance: nextValue });
     return;
   }
 
@@ -3400,24 +3395,13 @@ function requestCourseCancellationDetails() {
     const sequence = ["Pendiente", "Apto", "No apto"];
     const current = course.evaluations?.[memberId] || "Pendiente";
     const nextValue = sequence[(sequence.indexOf(current) + 1) % sequence.length];
-    await invokeJsonAction(
-      `/api/courses/${encodeURIComponent(courseId)}/members/${encodeURIComponent(memberId)}/academic`,
-      { evaluation: nextValue },
-      `Evaluacion actualizada para ${member.name}`,
-      "PATCH"
-    );
+    await invokeCourseAcademicAction(courseId, memberId, { evaluation: nextValue });
     return;
   }
 
   if (action === "set-member-evaluation" && isAdminSession() && courseId && memberId) {
-    const member = findMember(memberId);
     const nextValue = actionTarget.dataset.value || "Pendiente";
-    await invokeJsonAction(
-      `/api/courses/${encodeURIComponent(courseId)}/members/${encodeURIComponent(memberId)}/academic`,
-      { evaluation: nextValue },
-      member ? `Evaluacion actualizada para ${member.name}` : "Evaluacion actualizada",
-      "PATCH"
-    );
+    await invokeCourseAcademicAction(courseId, memberId, { evaluation: nextValue });
     return;
   }
 
@@ -3427,10 +3411,7 @@ function requestCourseCancellationDetails() {
     if (!course || !member) {
       return;
     }
-    const closed = await invokeServerAction(
-      `/api/courses/${encodeURIComponent(courseId)}/members/${encodeURIComponent(memberId)}/close`,
-      `Cierre academico actualizado para ${member.name}`
-    );
+    const closed = await invokeCourseAcademicAction(courseId, memberId);
     if (closed) {
       const refreshedCourse = state.courses.find((item) => item.id === courseId);
       const blockers = getMemberDiplomaBlockingLabels(refreshedCourse, memberId);
@@ -3504,12 +3485,7 @@ function requestCourseCancellationDetails() {
     if (!course) {
       return;
     }
-    await invokeJsonAction(
-      `/api/courses/${encodeURIComponent(courseId)}/academic`,
-      { attendance: 100 },
-      "Asistencia de todo el curso actualizada",
-      "PATCH"
-    );
+    await invokeCourseAcademicAction(courseId, "", { attendance: 100 });
     return;
   }
 
@@ -3518,12 +3494,7 @@ function requestCourseCancellationDetails() {
     if (!course) {
       return;
     }
-    await invokeJsonAction(
-      `/api/courses/${encodeURIComponent(courseId)}/academic`,
-      { evaluation: "Apto" },
-      "Evaluaciones del curso actualizadas",
-      "PATCH"
-    );
+    await invokeCourseAcademicAction(courseId, "", { evaluation: "Apto" });
     return;
   }
 
@@ -3532,10 +3503,7 @@ function requestCourseCancellationDetails() {
     if (!course) {
       return;
     }
-    const closed = await invokeServerAction(
-      `/api/courses/${encodeURIComponent(courseId)}/close`,
-      `Cierre academico actualizado para ${course.title}`
-    );
+    const closed = await invokeCourseAcademicAction(courseId, "");
     if (closed) {
       const refreshedCourse = state.courses.find((item) => item.id === courseId);
       const stillBlocked = (refreshedCourse?.enrolledIds || []).filter(
@@ -5130,6 +5098,7 @@ function clearSession() {
   journeyReport = null;
   journeyReportRequest = null;
   academicBusy = false;
+  academicNeedsRefresh.clear();
   getFrontendBridge()?.resetTestView?.();
   session = null;
   campusGroupAttachmentDrafts = {};
@@ -11030,64 +10999,92 @@ function canManageCourseAcademic(course) {
     (course.instructorAssociateIds || []).includes(session.associateId)));
 }
 
+function applyAcademicRosterSnapshot(courseId, payload, identity, teaching) {
+  const course = state.courses.find(item => item.id === courseId);
+  academicRoster = { ...payload, accountId: identity.accountId, ...teaching };
+  if (identity.role !== "admin" || !course) return;
+  // Update only the academic fields; keep other course edits, enrollments and resources intact.
+  if (payload.academic) {
+    for (const field of ["attendance", "evaluations", "diplomaReady"]) {
+      if (Object.hasOwn(payload.academic, field)) course[field] = payload.academic[field];
+    }
+  } else if (payload.course?.id === courseId && Object.hasOwn(payload.course, "attendance")) {
+    // Older servers ignore the scoped response flag.
+    for (const field of ["attendance", "evaluations", "diplomaReady"]) {
+      if (Object.hasOwn(payload.course, field)) course[field] = payload.course[field];
+    }
+  }
+  if (payload.activity?.id) {
+    state.activityLog = [payload.activity, ...(state.activityLog || []).filter(item => item.id !== payload.activity.id)].slice(0, 300);
+  } else if (Array.isArray(payload.activityLog)) {
+    state.activityLog = payload.activityLog;
+  }
+}
+
 async function loadCourseAcademicRoster(courseId) {
   const identity = session;
-  const response = await fetch("/api/courses/" + encodeURIComponent(courseId) + "/academic", { cache: "no-store" });
-  const payload = await readJsonResponse(response, "No se pudo cargar el alumnado");
+  const path = "/api/courses/" + encodeURIComponent(courseId);
+  const rosterRequest = fetch(path + "/academic?view=roster", { cache: "no-store" }).then(async response => {
+    const payload = await readJsonResponse(response, "No se pudo cargar el alumnado");
+    if (!response.ok || payload.ok !== true) throw new Error(payload.error || "No se pudo cargar el alumnado");
+    return payload;
+  });
+  const teachingRequest = fetch(path + "/teaching", { cache: "no-store" }).then(async response => {
+    const teaching = await readJsonResponse(response, "No se pudo cargar la documentación");
+    if (!response.ok) throw new Error(teaching.error || "No se pudo cargar la documentación");
+    return teaching;
+  }).catch(() => null);
+  const [payload, teaching] = await Promise.all([rosterRequest, teachingRequest]);
   if (session !== identity) return;
-  if (!response.ok || payload.ok !== true) {
-    academicRoster = null;
-    throw new Error(payload.error || "No se pudo cargar el alumnado");
-  }
-  academicRoster = { ...payload, accountId: session.accountId };
-  const teachingResponse = await fetch("/api/courses/" + encodeURIComponent(courseId) + "/teaching", { cache: "no-store" });
-  const teaching = await readJsonResponse(teachingResponse, "No se pudo cargar el contenido docente");
-  if (session !== identity) return;
-  if (!teachingResponse.ok) throw new Error(teaching.error || "No se pudo cargar el contenido docente");
-  academicRoster.teaching = teaching;
+  applyAcademicRosterSnapshot(courseId, payload, identity, { teaching, teachingError: teaching === null });
+  academicNeedsRefresh.delete(courseId);
 }
 
 async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
   const course = state.courses.find(item => item.id === courseId);
-  if (!canManageCourseAcademic(course) || academicBusy) return;
+  if (!canManageCourseAcademic(course) || academicBusy) return false;
+  if (academicNeedsRefresh.has(courseId)) {
+    syncStatus = "Actualiza el alumnado antes de intentar guardar de nuevo.";
+    showToast(syncStatus, "error");
+    render();
+    return false;
+  }
   const identity = session;
   academicBusy = true;
-  syncStatus = "Guardando seguimiento academico...";
+  syncStatus = changes
+    ? Object.hasOwn(changes, "attendance") && Object.hasOwn(changes, "evaluation") ? "Guardando asistencia y evaluación…"
+      : Object.hasOwn(changes, "attendance") ? "Guardando asistencia…" : "Guardando evaluación…"
+    : "Validando cierre…";
   render();
-  let confirmed = false;
   try {
     const url = "/api/courses/" + encodeURIComponent(courseId) +
-      (memberId ? "/members/" + encodeURIComponent(memberId) : "") + (changes ? "/academic" : "/close");
+      (memberId ? "/members/" + encodeURIComponent(memberId) : "") + (changes ? "/academic" : "/close") + "?view=roster";
     const response = await fetch(url, {
       method: changes ? "PATCH" : "POST", headers: { "Content-Type": "application/json" },
       ...(changes ? { body: JSON.stringify(changes) } : {})
     });
-    const payload = await readJsonResponse(response, "No se pudo confirmar el guardado. Actualiza el alumnado antes de reintentar.");
-    if (session !== identity) return;
-    if (!response.ok || payload.ok === false) throw new Error(payload.error || "Accion rechazada");
-    confirmed = true;
-    // Keep roster data outside /api/state. A confirmed mutation is never resubmitted by a refresh.
-    const teaching = academicRoster?.accountId === session.accountId && academicRoster?.course?.id === courseId
-      ? academicRoster.teaching : undefined;
-    academicRoster = { ...payload, accountId: session.accountId, teaching };
-    // Retain the authoritative admin course even if the subsequent refresh cannot reach the server.
-    if (identity.role === "admin" && payload.course?.id === courseId) {
-      Object.assign(course, payload.course);
-      if (Array.isArray(payload.activityLog)) state.activityLog = payload.activityLog;
+    const payload = await readJsonResponse(response, "No se pudo confirmar el guardado");
+    if (session !== identity) return false;
+    if (!response.ok || payload.ok !== true || payload.course?.id !== courseId || !Array.isArray(payload.students)) {
+      throw new Error(payload.error || "No se pudo confirmar el guardado");
     }
-    await refreshState();
-    if (session !== identity) return;
-    applySessionToState();
+
+    const sameRoster = academicRoster?.accountId === identity.accountId && academicRoster?.course?.id === courseId;
+    applyAcademicRosterSnapshot(courseId, payload, identity, {
+      teaching: sameRoster ? academicRoster.teaching : undefined,
+      teachingError: sameRoster && academicRoster.teachingError
+    });
     syncStatus = payload.message || "Seguimiento guardado";
-    if (canManageCourseAcademic(state.courses.find(item => item.id === courseId))) {
-      state.selectedCourseId = courseId;
-    }
     showToast(syncStatus, payload.blocked?.length ? "info" : "success");
+    return true;
   } catch (error) {
     if (session === identity) {
-      syncStatus = confirmed ? "Guardado confirmado. No se pudo actualizar la pantalla; recarga antes de continuar." : error.message;
+      // The server might have committed before the connection failed. Never resend automatically.
+      academicNeedsRefresh.add(courseId);
+      syncStatus = `${error.message || "No se pudo confirmar el guardado"}. Actualiza el alumnado antes de reintentar.`;
       showToast(syncStatus, "error");
     }
+    return false;
   } finally {
     if (session === identity) {
       academicBusy = false;
@@ -11109,23 +11106,29 @@ function renderOperations(course) {
     })) : [];
   const waitingCount = loaded ? academicRoster.waitingCount : course.waitingCount ?? course.waitingIds?.length ?? 0;
   const id = escapeHtml(course.id);
-  return '<section class="academic-panel associate-anchor" id="courseAcademicPanel">' +
+  const blockedSave = academicBusy || academicNeedsRefresh.has(course.id);
+  return '<section class="academic-panel associate-anchor" id="courseAcademicPanel" aria-busy="' + academicBusy + '">' +
     '<div class="module-head"><div><h3>Asistencia y certificación</h3><p>' + escapeHtml(course.title) + '</p></div>' +
     '<button class="ghost-button" type="button" data-action="open-course-academic" data-course-id="' + id + '" ' + (academicBusy ? 'disabled' : '') + '>Actualizar alumnado</button></div>' +
     (course.journeyTypeId ? '<button class="ghost-button" type="button" data-action="open-journey-history" data-course-id="' + id + '">Historial y asistentes de esta jornada</button>' : '') +
     '<p class="status-note" role="status">' + escapeHtml(syncStatus) + '</p>' +
-    '<div class="chip-row"><button class="mini-button" type="button" data-action="academic-all-present" data-course-id="' + id + '" ' + (!students.length || academicBusy ? 'disabled' : '') + '>Marcar presentes</button>' +
-    '<button class="mini-button" type="button" data-action="academic-close-all" data-course-id="' + id + '" ' + (!students.length || academicBusy ? 'disabled' : '') + '>Cerrar aptos</button></div>' +
+    '<div class="chip-row"><button class="mini-button" type="button" data-action="academic-all-present" data-course-id="' + id + '" ' + (!students.length || blockedSave ? 'disabled' : '') + '>Marcar asistencia a todos</button>' +
+    '<button class="mini-button" type="button" data-action="academic-all-pass" data-course-id="' + id + '" ' + (!students.length || blockedSave ? 'disabled' : '') + '>Marcar Apto a todos</button>' +
+    '<button class="mini-button" type="button" data-action="academic-close-all" data-course-id="' + id + '" ' + (!students.length || blockedSave ? 'disabled' : '') + '>Cerrar aptos</button></div>' +
     '<div class="academic-students">' + students.map(student => {
       const attrs = ' data-course-id="' + id + '" data-member-id="' + escapeHtml(student.id) + '"';
-      const disabled = academicBusy ? " disabled" : "";
+      const disabled = blockedSave ? " disabled" : "";
       return '<article class="academic-student" data-academic-student="' + escapeHtml(student.id) + '">' +
         '<h4>' + escapeHtml(student.name) + '</h4><p class="muted">Nº socio: ' + escapeHtml(student.associateNumber || "—") + '</p>' +
         '<p>' + Number(student.attendance) + '% · ' + escapeHtml(student.evaluation) + '</p>' +
         '<p>Diploma: ' + (student.diplomaReady ? 'Disponible' : student.blockers.length ? 'Pendiente: ' + escapeHtml(student.blockers.join(", ")) : 'Listo para cierre') + '</p>' +
-        '<div class="chip-row"><button class="mini-button" type="button" data-action="academic-present"' + attrs + disabled + '>Asistió</button>' +
-        '<button class="mini-button" type="button" data-action="academic-absent"' + attrs + disabled + '>No asistió</button>' +
-        '<button class="mini-button" type="button" data-action="academic-close"' + attrs + (academicBusy || student.blockers.length || student.diplomaReady ? ' disabled' : '') + '>Validar cierre</button></div>' +
+        '<div class="chip-row" role="group" aria-label="Asistencia"><span class="muted">Asistencia:</span>' +
+        '<button class="mini-button" type="button" data-action="academic-present"' + attrs + disabled + '>Asistió</button>' +
+        '<button class="mini-button" type="button" data-action="academic-absent"' + attrs + disabled + '>No asistió</button></div>' +
+        '<div class="chip-row" role="group" aria-label="Evaluación"><span class="muted">Evaluación:</span>' +
+        '<button class="mini-button" type="button" data-action="academic-pass"' + attrs + disabled + '>Apto</button>' +
+        '<button class="mini-button" type="button" data-action="academic-fail"' + attrs + disabled + '>No apto</button></div>' +
+        '<div class="chip-row"><button class="mini-button" type="button" data-action="academic-close"' + attrs + (blockedSave || student.blockers.length || student.diplomaReady ? ' disabled' : '') + '>Validar cierre</button></div>' +
         '<details><summary>Ajuste avanzado</summary><div class="academic-advanced">' +
         '<label>Asistencia (%)<input data-academic-attendance type="number" min="0" max="100" step="0.5" value="' + Number(student.attendance) + '"></label>' +
         '<label>Evaluación<select data-academic-evaluation>' + ["Pendiente","Apto","No apto"].map(value => '<option' + (value === student.evaluation ? ' selected' : '') + '>' + value + '</option>').join("") + '</select></label>' +
@@ -11134,6 +11137,7 @@ function renderOperations(course) {
     (!students.length ? '<p class="empty-state">' + (loaded ? 'No hay inscritos confirmados.' : 'Actualiza el alumnado para consultar los inscritos.') + '</p>' : '') +
     '<p class="muted">Lista de espera: ' + Number(waitingCount) + '. Sin acciones académicas.</p>' +
     (!isAdminView() && course.journeyTypeId ? renderJourneyHistoryForCourse(course) : '') +
+    (loaded && academicRoster.teachingError ? '<p class="status-note warning">No se pudo cargar la documentación. Pulsa «Actualizar alumnado» para volver a intentarlo.</p>' : '') +
     (loaded ? renderTeachingContent(course, academicRoster.teaching) : '') + '</section>';
 }
 

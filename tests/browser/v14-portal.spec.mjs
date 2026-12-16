@@ -18,7 +18,7 @@ function dayFromNow(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false } = {}) {
+async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false, speedFixture = false } = {}) {
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
   const port = portProbe.address().port;
@@ -71,6 +71,20 @@ async function createCampus({ teacher = false, applications = false, attachments
       enrollmentSubmissions: [{ id: "history-enrollment", memberId: "member", status: "confirmed",
         amount: 0, paymentStatus: "not-required", participantType: "member" }] }
   ];
+  if (speedFixture) {
+    seed.courses[2].attendance.member = 75;
+    seed.courses[2].enrolledIds.push("external");
+    seed.courses[2].attendance.external = 50;
+    seed.courses[2].evaluations.external = "Pendiente";
+    seed.activityLog = Array.from({ length: 250 }, (_, index) => ({
+      id: `speed-activity-${index}`, type: "admin", actor: "Administración QA",
+      at: new Date().toISOString(), message: "Actividad sintética de una sesión anterior " + index
+    }));
+    seed.members.push(...Array.from({ length: 200 }, (_, index) => ({
+      id: `speed-member-${index}`, name: `Participante histórico ${index}`, email: email(`speed-${index}`),
+      certifications: [], renewalsDue: 0
+    })));
+  }
   if (teacher) {
     seed.courses[0].instructorAssociateIds = ["associate-member"];
     seed.courses[0].enrolledIds = ["external"];
@@ -790,6 +804,121 @@ test("la navegación aplica los accesos de socio, externo, cuota pendiente y adm
     await expect(admin.locator("#courseFinanceNavButton")).toBeVisible();
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
+    await campus.close();
+  }
+});
+
+test("medición del guardado de Apto en la ficha de asistencia", async ({ browser }) => {
+  const baseline = process.env.IZ_ACADEMIC_SPEED_BASELINE === "1";
+  const campus = await createCampus({ speedFixture: true });
+  let page;
+  const samples = [];
+  try {
+    page = await openAs(browser, campus, "admin");
+    await page.locator("#nav").getByRole("button", { name: "Campus", exact: true }).click();
+    await page.locator('[data-course-card-id="history-qa"]').getByRole("button", { name: "Gestionar curso" }).click();
+    await page.locator("#mainPanel").getByRole("button", { name: "Alumnado", exact: true }).click();
+    const open = page.locator('[data-action="open-course-academic"][data-course-id="history-qa"]').first();
+    await open.click();
+    const panel = page.locator("#courseAcademicPanel");
+    const row = panel.locator('[data-academic-student="member"]');
+    await expect(row).toContainText("75% · Pendiente");
+
+    const inScope = request => /^\/api\/(courses\/history-qa\/members\/member\/academic|state|storage)$/.test(new URL(request.url()).pathname);
+    const starts = new Map();
+    const network = [];
+    let measuring = false;
+    page.on("request", request => {
+      if (measuring && inScope(request)) starts.set(request, performance.now());
+    });
+    page.on("response", response => {
+      if (!starts.has(response.request())) return;
+      network.push({ response, ms: Math.round(performance.now() - starts.get(response.request())) });
+      starts.delete(response.request());
+    });
+    // Model a slow global-state refresh while leaving the academic PATCH and storage timings real.
+    await page.route(/\/api\/state(?:\?|$)/, async route => {
+      if (measuring) await new Promise(resolve => setTimeout(resolve, 1200));
+      await route.fallback();
+    });
+    for (const [index, evaluation] of ["Apto", "No apto", "Apto"].entries()) {
+      if (baseline) {
+        await row.locator("summary").click();
+        await row.locator("[data-academic-evaluation]").selectOption(evaluation);
+      }
+      const result = page.waitForResponse(response => inScope(response.request()) && response.request().method() === "PATCH");
+      const action = row.getByRole("button", { name: baseline ? "Guardar ajuste" : evaluation, exact: true });
+      const began = performance.now();
+      measuring = true;
+      await action.click();
+      const confirmation = await result;
+      expect(confirmation.status()).toBe(200);
+      await expect(row).toContainText("75% · " + evaluation);
+      await expect(row.getByRole("button", { name: "Asistió", exact: true })).toBeEnabled();
+      const visibleMs = Math.round(performance.now() - began);
+      measuring = false;
+      const requests = network.splice(0);
+      samples.push({ index, visibleMs, requests: await Promise.all(requests.map(async ({ response, ms }) => ({
+        method: response.request().method(), path: new URL(response.url()).pathname, ms, bytes: (await response.body()).length
+      }))) });
+      expect(samples.at(-1).requests.filter(request => request.method === "PATCH")).toHaveLength(1);
+      const requestsTo = path => samples.at(-1).requests.filter(request => request.path === path).length;
+      if (baseline) {
+        expect(requestsTo("/api/state")).toBeGreaterThan(0);
+        expect(requestsTo("/api/storage")).toBeGreaterThan(0);
+      } else {
+        expect(requestsTo("/api/state")).toBe(0);
+        expect(requestsTo("/api/storage")).toBe(0);
+      }
+    }
+    console.log("[ACADEMIC SPEED]", JSON.stringify({ baseline, samples }));
+
+    if (!baseline) {
+      // The response can be lost after the write; read the actual grades instead of blindly resending.
+      const lost = new RegExp("/api/courses/history-qa/members/member/academic");
+      let sent = 0;
+      await page.route(lost, async route => {
+        if (route.request().method() !== "PATCH") return route.fallback();
+        sent++;
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        await route.abort("connectionreset");
+      });
+      await row.getByRole("button", { name: "No apto", exact: true }).click();
+      await expect(panel.getByRole("status")).toContainText("Actualiza el alumnado");
+      await expect(row.getByRole("button", { name: "No apto", exact: true })).toBeDisabled();
+      await panel.getByRole("button", { name: "Actualizar alumnado", exact: true }).click();
+      await expect(row).toContainText("75% · No apto");
+      await expect(row.getByRole("button", { name: "Apto", exact: true })).toBeEnabled();
+      expect(sent).toBe(1);
+      await page.unroute(lost);
+      await row.getByRole("button", { name: "Asistió", exact: true }).click();
+      await expect(row).toContainText("100% · No apto");
+      const secondRow = panel.locator('[data-academic-student="external"]');
+      await expect(secondRow).toContainText("50% · Pendiente");
+
+      const bulkRequest = response => new URL(response.url()).pathname === "/api/courses/history-qa/academic" &&
+        response.request().method() === "PATCH";
+      page.once("dialog", async dialog => {
+        expect(dialog.message()).toContain("No modifica la asistencia");
+        await dialog.accept();
+      });
+      const passAll = page.waitForResponse(bulkRequest);
+      await panel.getByRole("button", { name: "Marcar Apto a todos", exact: true }).click();
+      expect((await passAll).request().postDataJSON()).toEqual({ evaluation: "Apto" });
+      await expect(secondRow).toContainText("50% · Apto");
+
+      page.once("dialog", async dialog => {
+        expect(dialog.message()).toContain("No cambia la evaluación");
+        await dialog.accept();
+      });
+      const markAll = page.waitForResponse(bulkRequest);
+      await panel.getByRole("button", { name: "Marcar asistencia a todos", exact: true }).click();
+      expect((await markAll).request().postDataJSON()).toEqual({ attendance: 100 });
+      await expect(secondRow).toContainText("100% · Apto");
+    }
+  } finally {
+    await page?.context().close();
     await campus.close();
   }
 });

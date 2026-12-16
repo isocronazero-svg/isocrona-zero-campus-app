@@ -9374,12 +9374,14 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       (academicRoute[3] === "close" && req.method === "POST"))) {
     res.setHeader("Cache-Control", "no-store");
     try {
-      if (!requireAuthenticatedAccount(req, res, readState())) return;
+      const initialState = readState();
+      const initialAccount = requireAuthenticatedAccount(req, res, initialState);
+      if (!initialAccount || !requireAdminPasswordUpdated(res, initialAccount)) return;
       const payload = req.method === "PATCH" ? await readJsonBody(req, payloadLimitBytes.small) : null;
-      // Resolve identity/enrolment again after body IO; the mutation below is synchronous.
-      const state = readState();
-      const account = requireAuthenticatedAccount(req, res, state);
-      if (!account) return;
+      // Only PATCH awaits body IO. Recheck identity/enrolment before mutating.
+      const state = req.method === "PATCH" ? readState() : initialState;
+      const account = req.method === "PATCH" ? requireAuthenticatedAccount(req, res, state) : initialAccount;
+      if (!account || !requireAdminPasswordUpdated(res, account)) return;
       const courseId = decodeURIComponent(academicRoute[1]);
       const memberId = academicRoute[2] ? decodeURIComponent(academicRoute[2]) : "";
       const course = state.courses.find(item => item.id === courseId);
@@ -9392,8 +9394,17 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       if (memberId && !members.some(member => member.id === memberId)) {
         return sendJson(res, 400, { ok: false, error: "El alumno no esta inscrito en este curso" });
       }
+      const scopedResponse = requestUrl.searchParams.get("view") === "roster";
+      const academicSnapshot = () => ({
+        attendance: course.attendance || {},
+        evaluations: course.evaluations || {},
+        diplomaReady: course.diplomaReady || []
+      });
       if (req.method === "GET") {
-        return sendJson(res, 200, buildCourseAcademicRoster(state, course));
+        return sendJson(res, 200, {
+          ...buildCourseAcademicRoster(state, course),
+          ...(scopedResponse && account.role === "admin" ? { academic: academicSnapshot() } : {})
+        });
       }
       if (!ids.length) return sendJson(res, 400, { ok: false, error: "El curso no tiene alumnado inscrito" });
       const before = JSON.stringify([course.attendance, course.evaluations, course.diplomaReady]);
@@ -9412,7 +9423,8 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         const eligible = ids.filter(id => !blocked.some(item => item.memberId === id));
         course.diplomaReady = mergeDiplomaReadyIds(course.diplomaReady, eligible);
       }
-      if (JSON.stringify([course.attendance, course.evaluations, course.diplomaReady]) !== before) {
+      const changed = JSON.stringify([course.attendance, course.evaluations, course.diplomaReady]) !== before;
+      if (changed) {
         appendActivity(state, account.role, account.name, changes
           ? "Ha actualizado asistencia/evaluacion en " + course.title
           : "Ha validado el cierre academico en " + course.title);
@@ -9424,9 +9436,10 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         : "Cierre academico validado";
       return sendJson(res, 200, {
         ...buildCourseAcademicRoster(state, course), message,
-        ...(account.role === "admin" ? { course: {
-          ...course, resources: (course.resources || []).map(({ attachment, ...resource }) => resource)
-        }, activityLog: state.activityLog } : {}),
+        ...(account.role === "admin" ? scopedResponse
+          ? { academic: academicSnapshot(), activity: changed ? state.activityLog?.[0] : undefined }
+          : { course: { ...course, resources: (course.resources || []).map(({ attachment, ...resource }) => resource) }, activityLog: state.activityLog }
+          : {}),
         memberId: memberId || undefined, changes, blocked, blockers: [],
         updatedMemberIds: ids, generated: memberId ? (course.diplomaReady || []).includes(memberId) : undefined,
         generatedCount: (course.diplomaReady || []).length, summary: null
