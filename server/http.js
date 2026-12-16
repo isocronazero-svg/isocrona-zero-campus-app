@@ -6,6 +6,7 @@ const campusAttachmentMaxBase64Bytes = 4 * Math.ceil(campusAttachmentMaxBytes / 
 
 const payloadLimitBytes = Object.freeze({
   small: 16 * 1024,
+  courseFeedback: 64 * 1024,
   registration: 32 * 1024,
   liveJoin: 32 * 1024,
   liveAttempt: 128 * 1024,
