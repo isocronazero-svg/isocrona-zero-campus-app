@@ -11056,24 +11056,22 @@ function applyAcademicRosterSnapshot(courseId, payload, identity, teaching) {
 async function loadCourseAcademicRoster(courseId) {
   const identity = session;
   const path = "/api/courses/" + encodeURIComponent(courseId);
-  const rosterRequest = fetch(path + "/academic?view=roster", { cache: "no-store" }).then(async response => {
-    const payload = await readJsonResponse(response, "No se pudo cargar el alumnado");
-    if (!response.ok || payload.ok !== true) throw new Error(payload.error || "No se pudo cargar el alumnado");
-    return payload;
-  });
-  const teachingRequest = fetch(path + "/teaching", { cache: "no-store" }).then(async response => {
-    const teaching = await readJsonResponse(response, "No se pudo cargar la documentación");
-    if (!response.ok) throw new Error(teaching.error || "No se pudo cargar la documentación");
-    return teaching;
-  }).catch(() => null);
-  const payload = await rosterRequest;
+  const response = await fetch(path + "/academic?view=roster", { cache: "no-store" });
   if (session !== identity) return;
+  const payload = await readJsonResponse(response, "No se pudo cargar el alumnado");
+  if (session !== identity) return;
+  if (!response.ok || payload.ok !== true) throw new Error(payload.error || "No se pudo cargar el alumnado");
+
   const teachingToken = {};
   applyAcademicRosterSnapshot(courseId, payload, identity, { teachingToken, teachingLoading: true });
   academicNeedsRefresh.delete(courseId);
 
   // The academic controls are ready now; refresh only the documentation panel when it arrives.
-  void teachingRequest.then(teaching => {
+  void fetch(path + "/teaching", { cache: "no-store" }).then(async response => {
+    const teaching = await readJsonResponse(response, "No se pudo cargar la documentación");
+    if (!response.ok) throw new Error(teaching.error || "No se pudo cargar la documentación");
+    return teaching;
+  }).catch(() => null).then(teaching => {
     if (session !== identity || academicRoster?.course?.id !== courseId || academicRoster.teachingToken !== teachingToken) return;
     Object.assign(academicRoster, { teaching, teachingLoading: false, teachingError: teaching === null });
     const panel = document.getElementById("courseAcademicTeaching");

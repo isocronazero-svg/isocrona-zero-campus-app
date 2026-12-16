@@ -17,6 +17,7 @@ function appFunction(name) {
   assert.ok(start >= 0, name);
   return app.slice(start, app.indexOf("\nfunction ", start + 1));
 }
+const academicActions = app.slice(app.indexOf("function getAcademicAdvancedChanges("), app.indexOf("function renderOperations("));
 function sessionHarness(respond) {
   const requests = [], storage = new Map(), classes = new Map();
   let renders = 0, resets = 0;
@@ -29,7 +30,7 @@ function sessionHarness(respond) {
     state: { courses: [{ id: "qa", attendance: { pupil: 0 } }], accounts: [{ id: "old" }], members: [{ id: "pupil" }] },
     fallbackState: { courses: [], accounts: [], members: [], role: "admin" }, storageMeta: { private: true },
     journeyReport: {private:true}, journeyReportRequest: {},
-    academicRoster: { students: [{ id: "pupil" }] }, academicBusy: false, syncStatus: "", loginStatus: "", passwordChangeStatus: "",
+    academicRoster: { students: [{ id: "pupil" }] }, academicBusy: false, academicNeedsRefresh: new Set(["older-course"]), syncStatus: "", loginStatus: "", passwordChangeStatus: "",
     campusGroupAttachmentDrafts: {}, campusGroupSessionEpoch: 0, campusGroupAutosaveIds: new Set(), campusGroupAutosaveRunning: false,
     campusGroupSaving: false, campusGroupPendingUploads: 0, campusGroupPendingFileReads: new Set(), campusGroupFileSelections: new Map(), pendingCampusGroupFileTarget: null,
     associateOnboardingPreview: {}, associateOnboardingSelection: new Set(["pupil"]), associateOnboardingResults: [{}],
@@ -57,6 +58,7 @@ for (const role of ["admin", "member", "instructor"]) {
   assert.equal(h.classes.get("login:visible"), true);
   assert.match(h.context.loginStatusElement.textContent, /sesión ha caducado/);
   assert.equal(h.context.academicRoster, null);
+  assert.equal(h.context.academicNeedsRefresh.size, 0, "Expired sessions discard course recovery locks");
   assert.equal(h.context.journeyReport, null, "Expired sessions discard private participation history");
   assert.deepEqual(Array.from(h.context.state.accounts), []);
   assert.equal(h.context.storageMeta, null);
@@ -112,7 +114,7 @@ for (const accountId of ["old", "new"]) {
 }
 {
   const h = sessionHarness(unauthorized);
-  vm.runInContext(app.slice(app.indexOf("async function loadCourseAcademicRoster("), app.indexOf("async function invokeCourseAcademicAction(")), h.context);
+  vm.runInContext(academicActions, h.context);
   h.context.readJsonResponse = response => response.json();
   await h.context.loadCourseAcademicRoster("qa");
   assert.equal(h.context.session, null);
@@ -122,7 +124,7 @@ for (const accountId of ["old", "new"]) {
 }
 {
   const h = sessionHarness(unauthorized);
-  vm.runInContext(appFunction("invokeCourseAcademicAction").replace(/^function /, "async function "), h.context);
+  vm.runInContext(academicActions, h.context);
   h.context.readJsonResponse = response => response.json();
   await h.context.invokeCourseAcademicAction("qa", "pupil", { attendance: 100, evaluation: "Apto" });
   assert.equal(h.context.session, null);
