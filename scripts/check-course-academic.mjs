@@ -65,25 +65,42 @@ assert.equal(classifyDiploma({ courseId: "qa", memberId: "pupil", subject: "Dipl
 assert.equal(classifyDiploma({ courseId: "qa", memberId: "pupil", subject: "Valoracion final pendiente - QA" }), false);
 assert.equal(classifyDiploma({ kind: "course_feedback_reminder", courseId: "qa", memberId: "pupil" }), false);
 const appSource = readFileSync(path.join(repoRoot, "public/app.js"), "utf8");
-const academicActionSource = appSource.slice(appSource.indexOf("async function invokeCourseAcademicAction("), appSource.indexOf("function renderOperations("));
-for (const refreshFails of [false, true]) {
-  let requests = 0, refreshes = 0;
-  const updatedCourse = { id: "qa", attendance: { pupil: 100 }, evaluations: { pupil: "Apto" }, diplomaReady: [] };
+const academicActionSource = appSource.slice(appSource.indexOf("function getAcademicAdvancedChanges("), appSource.indexOf("function renderOperations("));
+for (const fails of [false, true]) {
+  let requests = 0;
+  const academic = { attendance: { pupil: 75 }, evaluations: { pupil: "Apto" }, diplomaReady: [] };
+  const courseRef = { id: "qa", attendance: { pupil: 75 }, resources: ["preserved"] };
   const context = vm.createContext({
-    state: { courses: [{ id: "qa", attendance: { pupil: 0 } }], activityLog: [] }, session: { role: "admin", accountId: "admin" },
-    academicBusy: false, academicRoster: { accountId: "admin", course: { id: "qa" }, teaching: { version: "retained", resources: [] } }, syncStatus: "", canManageCourseAcademic: () => true,
-    render() {}, showToast() {}, applySessionToState() {},
-    fetch: async () => { requests++; return { ok: true }; },
-    readJsonResponse: async () => ({ ok: true, course: updatedCourse, students: [], activityLog: [{ id: "confirmed-academic" }] }),
-    refreshState: async () => { refreshes++; if (refreshFails) throw new Error("offline"); }
+    state: { courses: [courseRef], activityLog: [] }, session: { role: "admin", accountId: "admin" },
+    academicBusy: false, academicNeedsRefresh: new Set(),
+    academicRoster: { accountId: "admin", course: { id: "qa" }, teaching: { version: "retained", resources: [] } }, syncStatus: "",
+    canManageCourseAcademic: () => true, render() {}, showToast() {},
+    fetch: async (url, options) => {
+      requests++;
+      assert.equal(url, "/api/courses/qa/members/pupil/academic?view=roster");
+      assert.deepEqual(JSON.parse(options.body), { evaluation: "Apto" });
+      if (fails) throw new Error("Conexión perdida tras la solicitud");
+      return { ok: true };
+    },
+    readJsonResponse: async () => ({ ok: true, course: { id: "qa" }, academic, students: [],
+      activity: { id: "confirmed-academic" } }),
+    refreshState: async () => { throw new Error("A scoped save must not reload the whole state"); }
   });
   vm.runInContext(academicActionSource, context);
-  await context.invokeCourseAcademicAction("qa", "pupil", { attendance: 100, evaluation: "Apto" });
-  assert.equal(context.state.courses[0].attendance.pupil, 100, "Confirmed grades survive a later whole-state save, even if refresh fails");
-  assert.equal(refreshes, 1);
-  assert.equal(requests, 1, "A failed refresh never resubmits the confirmed mutation");
+  assert.equal(await context.invokeCourseAcademicAction("qa", "pupil", { evaluation: "Apto" }), !fails);
   assert.equal(context.academicBusy, false);
-  assert.equal(context.academicRoster.teaching.version, "retained", "Academic updates preserve the same account/course teaching panel even if refresh fails");
+  assert.equal(context.academicRoster.teaching.version, "retained");
+  assert.equal(context.state.courses[0].attendance.pupil, 75);
+  assert.deepEqual(context.state.courses[0].resources, ["preserved"]);
+  assert.equal(context.academicNeedsRefresh.has("qa"), fails);
+  if (fails) {
+    await context.invokeCourseAcademicAction("qa", "pupil", { evaluation: "Apto" });
+    assert.equal(requests, 1, "An uncertain result is not resubmitted before a scoped reload");
+  } else {
+    assert.equal(context.state.courses[0].evaluations.pupil, "Apto");
+    assert.equal(context.state.activityLog[0].id, "confirmed-academic");
+    assert.equal(requests, 1, "An academic save makes one request");
+  }
 }
 const bundledDefaultStatePath = path.join(repoRoot, "data", "default-state.json");
 const nodeModulesCandidates = [
@@ -499,13 +516,13 @@ async function checkInstructorAcademic(admin, member, anonymous, baseUrl) {
   assert.equal((await admin.request("POST",path+"/members/member-1/close",undefined,true)).status,400);
   assert.ok(findCourse((await admin.request("GET","/api/state")).body,"course-attendance").diplomaReady.includes("member-1"));
 
-  // Run the real UI action against the test server, then save its fallback state after a failed refresh.
+  // Run the scoped UI action against the server, then save local state without any global refresh.
   const browserState = (await admin.request("GET", "/api/state")).body;
   const oldLogIds = new Set(browserState.activityLog.map(item => item.id));
   let mutations = 0;
   const browser = vm.createContext({
     state: browserState, session: { role: "admin", accountId: "account-1" }, academicBusy: false,
-    academicRoster: null, syncStatus: "", canManageCourseAcademic: () => true,
+    academicNeedsRefresh: new Set(), academicRoster: null, syncStatus: "", canManageCourseAcademic: () => true,
     render() {}, showToast() {}, applySessionToState() {},
     fetch: async (url, options) => {
       mutations++;
@@ -513,7 +530,7 @@ async function checkInstructorAcademic(admin, member, anonymous, baseUrl) {
       return { ok: true, payload: result.body };
     },
     readJsonResponse: async response => response.payload,
-    refreshState: async () => { throw new Error("Offline after confirmed save"); }
+    refreshState: async () => { throw new Error("The confirmed save must not refresh global state"); }
   });
   vm.runInContext(academicActionSource, browser);
   await browser.invokeCourseAcademicAction("course-attendance", "member-1", { attendance: 75, evaluation: "Pendiente" });
