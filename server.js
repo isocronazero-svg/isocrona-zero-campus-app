@@ -9061,7 +9061,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         ok: true,
         message:
           (course.enrolledIds || []).includes(member.id)
-            ? hasPaymentProof || Number(payload.amount || course.enrollmentFee || 0) <= 0
+            ? hasPaymentProof || enrollmentAmount <= 0
               ? "Inscripcion confirmada"
               : "Solicitud registrada. Falta revisar o adjuntar el justificante de pago"
             : "No quedaban plazas y has quedado en lista de espera",

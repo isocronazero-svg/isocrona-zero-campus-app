@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
-import { getConfiguredCourseFee, formatCourseFee, parseConfiguredFee, courseFeeLabel } from "../public/assets/js/app/campus/coursePricing.js";
+import { getApplicableCourseFee, getConfiguredCourseFee, formatCourseFee, parseConfiguredFee, courseFeeLabel } from "../public/assets/js/app/campus/coursePricing.js";
 import feePolicy from "../public/membership-fee-policy.js";
 
 const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -170,7 +170,7 @@ function renderEnrollment({ fee = 0, submission = null, waiting = false, full = 
     course: { ...course, title: "Curso QA", status: "Inscripcion abierta", capacity: 10,
       enrollmentFee: fee, enrollmentPaymentInstructions: "Transferencia QA", hours: 1 },
     state: { selectedMemberId: "member-qa", memberNotifications: notifications }, learnerCourseDetailsMode: mode, learnerEnrollmentIntent: intent,
-    escapeHtml, formatDate: String, getConfiguredCourseFee, formatCourseFee, courseFeeLabel,
+    escapeHtml, formatDate: String, getApplicableCourseFee, getConfiguredCourseFee, formatCourseFee, courseFeeLabel,
     isAdminView: () => false, isMemberPreviewSession: () => preview,
     normalizeCourseClass: () => "teorico", describeCourseType: () => "Curso",
     getLearnerCourseJourney: () => ({ ...emptyJourney, enrolled: Boolean(submission) && !waiting, waiting }),

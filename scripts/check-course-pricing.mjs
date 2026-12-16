@@ -78,6 +78,12 @@ const { readJsonBody } = require("../server/http.js");
     coursePricingConfig({ enrollmentFee: 30 }, { enrollmentFee: 30 }),
     { memberEnrollmentFee: 30, nonMemberEnrollmentFee: 30, enrollmentFee: 30 }
   );
+  assert.deepEqual(coursePricingConfig({ title: "Nuevo nombre" }, { id: "legacy" }), { enrollmentFee: undefined });
+  assert.deepEqual(
+    coursePricingConfig({ title: "Nuevo nombre" }, { id: "legacy", enrollmentFee: 130, memberEnrollmentFee: null, nonMemberEnrollmentFee: "" }),
+    { enrollmentFee: 130, memberEnrollmentFee: null, nonMemberEnrollmentFee: "" }
+  );
+  assert.equal(coursePricingConfig({ memberEnrollmentFee: 0 }, { id: "legacy" }).memberEnrollmentFee, 0);
   const mutationConfig = courseTestConfig(
     { testZoneQuestions: [] },
     { course: { memberEnrollmentFee: 8, nonMemberEnrollmentFee: 50, enrollmentFee: 50 } },
@@ -152,7 +158,8 @@ const { readJsonBody } = require("../server/http.js");
   assert.equal(courseFeeLabel({ ...asymmetric, memberEnrollmentFee: 0 }, "member"), "Gratuito para socios");
   assert.equal(courseFeeLabel({}, "member"), "Precio socios: por confirmar");
   assert.equal(courseFeeLabel({ memberEnrollmentFee: "" }, "member"), "Precio socios: por confirmar");
-  assert.equal(getConfiguredCourseFee({ enrollmentFee: 42, memberEnrollmentFee: null }, "member"), 42);
+  assert.equal(getConfiguredCourseFee({ enrollmentFee: 42, memberEnrollmentFee: null }, "member"), null);
+  assert.equal(getConfiguredCourseFee({ enrollmentFee: 42, memberEnrollmentFee: "" }, "member"), null);
   assert.equal(getConfiguredCourseFee({ enrollmentFee: 42, memberEnrollmentFee: 0 }, "member"), 0);
   assert.equal(getConfiguredCourseFee({ enrollmentFee: 42 }, "external"), 42);
   assert.equal(parseConfiguredFee(""), null);

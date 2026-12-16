@@ -58,7 +58,7 @@ export function parseConfiguredFee(value) {
 
 export function getConfiguredCourseFee(course, participantType) {
   const field = participantType === "member" ? "memberEnrollmentFee" : "nonMemberEnrollmentFee";
-  return parseConfiguredFee(course?.[field]) ?? parseConfiguredFee(course?.enrollmentFee);
+  return hasOwn(course, field) ? parseConfiguredFee(course[field]) : parseConfiguredFee(course?.enrollmentFee);
 }
 
 export function courseFeeLabel(course, participantType) {

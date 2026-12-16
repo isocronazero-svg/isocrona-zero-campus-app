@@ -15,7 +15,7 @@ import {
   MANUAL_NOTICE_TONE_LABELS
 } from "./assets/js/app/ui/labels.js";
 import { escapeHtml, formatDate } from "./assets/js/app/ui/formatters.js";
-import { getConfiguredCourseFee, formatCourseFee, courseFeeLabel, parseConfiguredFee } from "./assets/js/app/campus/coursePricing.js";
+import { getApplicableCourseFee, getConfiguredCourseFee, formatCourseFee, courseFeeLabel, parseConfiguredFee } from "./assets/js/app/campus/coursePricing.js";
 import { renderNoticeFileInput, readNoticeFiles, renderNoticeAttachments, renderNoticeLinks } from "./assets/js/app/ui/notices.js";
 import { createMobileNavigation } from "./assets/js/app/ui/mobile-navigation.js";
 import { renderBanners, renderBannerSettings, bindBannerSettings } from "./assets/js/app/ui/banners.js";
@@ -15123,15 +15123,16 @@ function renderSelectedCourse(course) {
   const enrollmentMember = (state.members || []).find((item) => item.id === state.selectedMemberId);
   const isAssociateParticipant = (state.associates || []).some((associate) =>
     (enrollmentMember?.associateId && associate.id === enrollmentMember.associateId) ||
-    associate.linkedMemberId === state.selectedMemberId ||
-    (!isPreviewMode && session?.accountId && associate.linkedAccountId === session.accountId)
+    associate.linkedMemberId === state.selectedMemberId
   );
-  const enrollmentApplicableFee = getConfiguredCourseFee(course, isAssociateParticipant ? "member" : "external");
-  const enrollmentPriceLabel = enrollmentApplicableFee === null ? "Por confirmar" : formatCourseFee(enrollmentApplicableFee);
+  const enrollmentApplicableFee = !isPreviewMode && Number.isFinite(course.applicableEnrollmentFee)
+    ? course.applicableEnrollmentFee
+    : getApplicableCourseFee(course, isAssociateParticipant ? "member" : "external");
+  const enrollmentPriceLabel = formatCourseFee(enrollmentApplicableFee);
   const certificateStoredAmount = enrollmentSubmission?.amount;
   const certificateAmount = certificateStoredAmount != null && certificateStoredAmount !== "" &&
     Number.isFinite(Number(certificateStoredAmount))
-    ? Number(certificateStoredAmount) : enrollmentApplicableFee ?? 0;
+    ? Number(certificateStoredAmount) : enrollmentApplicableFee;
   const canDownloadEnrollmentCertificate = !isPreviewMode && journey.enrolled &&
     enrollmentSubmission?.status === "confirmed" &&
     Number.isFinite(certificateAmount) && certificateAmount >= 0 &&
@@ -15164,9 +15165,7 @@ function renderSelectedCourse(course) {
           ? `La inscripcion de este curso se abrira el ${enrollmentCall.opensAtLabel}. Hasta entonces puedes revisar el programa y las fechas.`
           : enrollmentRequiresPayment
             ? "La inscripción está abierta. Puedes registrar tu solicitud y adjuntar el justificante de transferencia."
-            : enrollmentApplicableFee === 0
-              ? "La inscripción está abierta y no tiene coste. No necesitas justificante de pago."
-              : "La inscripción está abierta, pero el precio está por confirmar."
+            : "La inscripción está abierta y no tiene coste. No necesitas justificante de pago."
         : "Este curso no permite ahora mismo nuevas inscripciones directas.";
   const detailModes = [
       { key: "overview", label: isPracticalCourse ? "Resumen" : "Programa" },
@@ -15307,7 +15306,7 @@ function renderSelectedCourse(course) {
                       <div>
                         <p class="eyebrow">Solicitud de inscripcion</p>
                         <h4>${enrollmentCall.waitlistMode ? "Solicita un puesto en la lista de espera" : "Confirma tu solicitud de inscripción"}</h4>
-                        <p class="muted">${enrollmentRequiresPayment ? "Puedes adjuntar el justificante ahora o aportarlo después." : enrollmentApplicableFee === 0 ? "No necesitas realizar ningún pago ni aportar justificante." : "El precio está por confirmar."}</p>
+                        <p class="muted">${enrollmentRequiresPayment ? "Puedes adjuntar el justificante ahora o aportarlo después." : "No necesitas realizar ningún pago ni aportar justificante."}</p>
                       </div>
                       <div class="chip-row compact-chip-row">
                         <span class="small-chip" data-enrollment-applicable-price>Tu precio: ${escapeHtml(enrollmentPriceLabel)}</span>
@@ -15350,7 +15349,7 @@ function renderSelectedCourse(course) {
                       <div class="timeline-item studio-full">
                         <span class="eyebrow">Confirmacion</span>
                         <strong>${enrollmentCall.waitlistMode ? "Entraras en lista de espera" : "Se registrara tu solicitud"}</strong>
-                        <p class="muted">Al pulsar confirmar, tu solicitud quedara registrada en el curso.${enrollmentRequiresPayment ? " El equipo podra revisar el justificante si lo has adjuntado." : enrollmentApplicableFee === 0 ? " No se requiere pago." : ""} ${enrollmentCall.waitlistMode ? "Ahora mismo no quedan plazas libres y pasaras a lista de espera hasta que se libere una." : "Si el curso se completa despues, el sistema seguira gestionando las plazas y la espera automaticamente."}</p>
+                        <p class="muted">Al pulsar confirmar, tu solicitud quedara registrada en el curso.${enrollmentRequiresPayment ? " El equipo podra revisar el justificante si lo has adjuntado." : " No se requiere pago."} ${enrollmentCall.waitlistMode ? "Ahora mismo no quedan plazas libres y pasaras a lista de espera hasta que se libere una." : "Si el curso se completa despues, el sistema seguira gestionando las plazas y la espera automaticamente."}</p>
                       </div>
                       <div class="chip-row studio-full">
                         <button class="primary-button enrollment-call-button" type="submit">${enrollmentCall.waitlistMode ? "Confirmar lista de espera" : "Confirmar inscripcion"}</button>
