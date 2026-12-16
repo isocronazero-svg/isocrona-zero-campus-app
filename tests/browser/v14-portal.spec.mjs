@@ -430,12 +430,21 @@ for (const { name, browserName, options } of profiles) {
       page = await openAs(webkitBrowser || browser, campus, "admin", options);
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
+      async function expectReviewSettled(pending) {
+        const response = await pending;
+        expect(response.status()).toBe(200);
+        const result = await response.json();
+        expect(result.ok).toBe(true);
+        // The click handler still reloads application state and storage after the POST.
+        // Wait for its completion before the next action, page reload or teardown.
+        await expect(page.locator("#syncStatus")).toHaveText(result.message);
+      }
       await page.locator('[data-action="select-associate-application"][data-application-id="application-approve"]').click();
       await expect(page.locator('[data-associate-review-detail]')).toContainText("Solicitud approve");
       const approved = page.waitForResponse(r => r.url().endsWith("/application-approve/approve"));
       await expect(page.locator('[data-associate-review-detail] [data-action="approve-associate"]')).toBeEnabled();
       await page.locator('[data-associate-review-detail] [data-action="approve-associate"]').click();
-      expect((await approved).status()).toBe(200);
+      await expectReviewSettled(approved);
       const snapshot = await (await page.request.get(`${campus.baseURL}/api/state`)).json();
       expect(snapshot.associateApplications.find(a => a.id === "application-approve").status).toBe("Aprobada");
       await page.reload();
@@ -443,13 +452,13 @@ for (const { name, browserName, options } of profiles) {
       await page.locator("#nav").getByRole("button", { name: "Vision general", exact: true }).click();
       const rejected = page.waitForResponse(r => r.url().endsWith("/application-reject/reject"));
       await page.locator('[data-action="reject-associate"][data-application-id="application-reject"]').click();
-      expect((await rejected).status()).toBe(200);
+      await expectReviewSettled(rejected);
       await expect(page.locator('[data-action="reject-associate"][data-application-id="application-reject"]')).toHaveCount(0);
       const finalState = await (await page.request.get(`${campus.baseURL}/api/state`)).json();
       expect(finalState.associateApplications.find(a => a.id === "application-reject").status).toBe("Rechazada");
       const direct = page.waitForResponse(r => r.url().endsWith("/application-direct/approve"));
       await page.locator('[data-action="approve-associate"][data-application-id="application-direct"]').click();
-      expect((await direct).status()).toBe(200);
+      await expectReviewSettled(direct);
       await expect(page.locator('[data-action="approve-associate"][data-application-id="application-direct"]')).toHaveCount(0);
       expect(errors).toEqual([]);
     } finally {
