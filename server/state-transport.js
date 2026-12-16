@@ -277,7 +277,11 @@ function createStateTransport(dependencies = {}) {
         const isWaiting = (course.waitingIds || []).includes(memberId);
         const hasDiploma = (course.diplomaReady || []).includes(memberId);
         const mailSent = (course.mailsSent || []).includes(memberId);
-        const ownAttendance = memberId ? { [memberId]: course.attendance?.[memberId] ?? 0 } : {};
+        // Preserve the difference between no attendance recorded and an explicit 0%.
+        const ownAttendance = memberId && course.attendance?.[memberId] != null &&
+            Object.hasOwn(course.attendance, memberId)
+          ? { [memberId]: course.attendance[memberId] }
+          : {};
         const ownEvaluations = memberId
           ? { [memberId]: course.evaluations?.[memberId] ?? "Pendiente" }
           : {};
