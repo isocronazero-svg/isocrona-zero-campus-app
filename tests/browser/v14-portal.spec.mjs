@@ -760,7 +760,7 @@ test("la valoración libera la descarga directa sin saltarse requisitos", async 
     await panel.getByRole("button", { name: /^Historial/ }).click();
     const card = panel.locator(`[data-course-card-id="${course}"]`);
     await card.getByRole("button", { name: "Entrar al aula" }).click();
-    await panel.getByRole("button", { name: previous ? "Valoracion" : "Ir a valoración", exact: true }).click();
+    await panel.getByRole("button", { name: previous ? "Encuesta" : "Ir a valoración", exact: true }).click();
     return page;
   }
   async function submitReview(page, label, courseIdToCheck = courseId) {
@@ -909,3 +909,42 @@ test("la navegación aplica los accesos de socio, externo, cuota pendiente y adm
     await campus.close();
   }
 });
+
+for (const width of [360, 390, 1440]) {
+  test("aula: siguiente paso y Material sin desbordamiento a " + width + " px", async ({ browser }, testInfo) => {
+    const campus = await createCampus({ reviewDiplomas: true });
+    let page;
+    try {
+      page = await openAs(browser, campus, "external", { viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
+      const panel = page.locator("#mainPanel");
+      if (width < 600) await page.getByRole("button", { name: "Abrir menú principal" }).click();
+      await page.locator("#nav").getByRole("button", { name: "Campus", exact: true }).click();
+      await panel.getByRole("button", { name: /^Historial/ }).click();
+      await panel.locator('[data-course-card-id="history-qa"]').getByRole("button", { name: "Entrar al aula" }).click();
+      const card = panel.getByRole("region", { name: "Qué te toca ahora" });
+      await expect(card).toContainText("Responde la encuesta");
+      await expect(card).toContainText("Lo gestiona el instructor");
+      await expect(card).toContainText(/Asistencia registrada:.*50/);
+      await expect(card).not.toContainText("Curso al día");
+      const survey = card.getByRole("button", { name: "Ir a valoración" });
+      const material = panel.getByRole("group", { name: "Secciones del aula" }).getByRole("button", { name: "Material", exact: true });
+      for (const button of [survey, material]) {
+        await expect(button).toBeVisible();
+        expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await survey.click();
+      await expect(panel.locator("#courseFeedbackForm")).toBeVisible();
+      await material.click();
+      await expect(material).toHaveAttribute("aria-pressed", "true");
+      await expect(panel.getByRole("heading", { name: "Material del curso" })).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+      await testInfo.attach("Aula con datos sintéticos, " + width + " px", {
+        body: await panel.locator(".learner-aula-shell").screenshot(), contentType: "image/png"
+      });
+    } finally {
+      await page?.context().close();
+      await campus.close();
+    }
+  });
+}

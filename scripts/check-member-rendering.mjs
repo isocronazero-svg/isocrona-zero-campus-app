@@ -100,7 +100,9 @@ for (const modules of [[], [{ id: "module", lessons: [] }]]) {
     renderCourseRoadmap: () => "RECORRIDO_QA", renderCourseResources: () => "DOCUMENTOS_QA"
   });
   assert.ok(html.includes(modules.length ? "RECORRIDO_QA" : "DOCUMENTOS_QA"));
-  if (modules.length) assert.match(html, /Documentacion/);
+  assert.match(html, /aria-label="Secciones del aula"/);
+  assert.match(html, /data-mode="resources"[^>]*>\s*Material/);
+  if (modules.length) assert.match(html, /data-mode="roadmap"[^>]*>\s*Programa/);
 }
 assert.match(app, /id="courseGenerateContent" type="checkbox" \/>/);
 assert.match(app, /getElementById\("courseGenerateContent"\)\?\.checked/);
@@ -374,3 +376,27 @@ for (const mode of ["courses", "operations", "groups", "diplomas"]) {
   assert.equal(profile.hideSidePanel, ["courses", "groups"].includes(mode), "Course navigation hides the duplicate summary without removing diploma previews elsewhere");
 }
 console.log("Focused course catalogue, role-specific filters, single cards and enrollment actions passed.");
+
+const nextStepCases = [
+  ["survey", { attendance: 50, evaluation: "Pendiente", feedbackSubmitted: false }, /Responde la encuesta/, /Ir a valoración/],
+  ["waiting", { attendance: 50, evaluation: "Pendiente", feedbackSubmitted: true }, /No tienes ninguna tarea pendiente/, /Lo gestiona el instructor/],
+  ["issued", { attendance: 100, evaluation: "Apto", hasDiploma: true }, /Diploma disponible/, /Descargar diploma \(PDF\)/],
+  ["future", { attendance: 0, evaluation: "Pendiente", feedbackSubmitted: false }, /Consulta el material/, /registrará la asistencia después/]
+];
+for (const [label, fixture, headline, evidence] of nextStepCases) {
+  const html = vm.runInNewContext(`${source("renderLearnerProgressGuard")}\nrenderLearnerProgressGuard(course, "member");`, {
+    course: { id: "course-qa", status: label === "future" ? "Inscripcion abierta" : "Cierre pendiente",
+      endDate: label === "future" ? "2027-01-30" : "2027-01-10", feedbackEnabled: true, feedbackRequiredForDiploma: true },
+    getLearnerCourseJourney: () => ({ enrolled: true, waiting: false, hasDiploma: false,
+      contentReady: true, feedbackSubmitted: true, hasDocumentId: true, ...fixture }),
+    getCourseFinalTestStatus: () => ({ exists: false }), getTodayDateInput: () => "2027-01-15", escapeHtml
+  });
+  assert.match(html, /Qué te toca ahora/);
+  assert.match(html, headline);
+  assert.match(html, evidence);
+  assert.doesNotMatch(html, /Curso al dia|No podras avanzar/);
+  if (label === "survey") assert.match(html, /Lo gestiona el instructor/);
+  if (label === "issued") assert.match(html, /\/api\/diplomas\/course-qa\/member\.pdf/);
+  if (label === "future") assert.doesNotMatch(html, /Ir a valoración/);
+}
+console.log("Learner next step and material accessibility checks passed.");
