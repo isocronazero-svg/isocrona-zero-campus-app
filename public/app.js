@@ -15,6 +15,7 @@ import {
   MANUAL_NOTICE_TONE_LABELS
 } from "./assets/js/app/ui/labels.js";
 import { escapeHtml, formatDate } from "./assets/js/app/ui/formatters.js";
+import { getConfiguredCourseFee, formatCourseFee, courseFeeLabel, parseConfiguredFee } from "./assets/js/app/campus/coursePricing.js";
 import { renderNoticeFileInput, readNoticeFiles, renderNoticeAttachments, renderNoticeLinks } from "./assets/js/app/ui/notices.js";
 import { createMobileNavigation } from "./assets/js/app/ui/mobile-navigation.js";
 import { renderBanners, renderBannerSettings, bindBannerSettings } from "./assets/js/app/ui/banners.js";
@@ -4440,6 +4441,8 @@ document.addEventListener("submit", async (event) => {
     const endDate = intensive ? startDate : document.getElementById("courseEnd").value;
     const hours = Number(document.getElementById("courseHours").value);
     const capacity = Number(document.getElementById("courseCapacity").value);
+    const memberEnrollmentFee = parseConfiguredFee(event.target.querySelector("#courseMemberEnrollmentFee")?.value);
+    const nonMemberEnrollmentFee = parseConfiguredFee(event.target.querySelector("#courseNonMemberEnrollmentFee")?.value);
     const coordinator = intensive ? "" : document.getElementById("courseCoordinator").value.trim();
     const instructorAssociateIds = readInstructorSelection("courseInstructors");
     const audience = intensive ? "" : document.getElementById("courseAudience").value.trim();
@@ -4461,6 +4464,8 @@ document.addEventListener("submit", async (event) => {
     if (!title) validationErrors.push(intensive ? "Selecciona el nombre de la jornada" : "Indica el nombre del curso");
     if (!courseClass) validationErrors.push("Selecciona la clase del curso");
     if (!type) validationErrors.push("Indica el área o especialidad");
+    if (memberEnrollmentFee === null) validationErrors.push("Indica el precio para socios (0 si es gratuito)");
+    if (nonMemberEnrollmentFee === null) validationErrors.push("Indica el precio para no socios (0 si es gratuito)");
     if (!startDate || !endDate) validationErrors.push(intensive ? "Indica la fecha de la jornada" : "Indica las fechas de inicio y fin");
     if (startDate && endDate && endDate < startDate) validationErrors.push("La fecha fin no puede ser anterior a la fecha de inicio");
     if (!Number.isFinite(hours) || hours <= 0) validationErrors.push("Las horas deben ser mayores que cero");
@@ -4493,6 +4498,9 @@ document.addEventListener("submit", async (event) => {
       enrollmentClosesAt,
       contentTemplate,
       diplomaTemplate: "Aprovechamiento",
+      memberEnrollmentFee,
+      nonMemberEnrollmentFee,
+      enrollmentFee: nonMemberEnrollmentFee, // El servidor conserva este campo para consumidores históricos.
       enrollmentPaymentInstructions: document.getElementById("courseEnrollmentInstructions")?.value.trim() || ""
     });
     if (intensive) draftCourse.modality = "Presencial";
@@ -4697,7 +4705,7 @@ document.addEventListener("submit", async (event) => {
     const capacity = readCourseNumberValue("editCourseCapacity", course.capacity);
     const summary = readCourseTrimmedValue("editCourseSummary", course.summary);
     const modality = readCourseTrimmedValue("editCourseModality", course.modality || "Presencial");
-    const enrollmentFee = readCourseNumberValue("editCourseEnrollmentFee", course.enrollmentFee || 0);
+    const pricing = readCourseEditorPricing(event.target, course);
     const enrollmentPaymentInstructions = readCourseTrimmedValue(
       "editCourseEnrollmentInstructions",
       course.enrollmentPaymentInstructions || ""
@@ -4764,7 +4772,7 @@ document.addEventListener("submit", async (event) => {
         capacity,
         summary,
         modality: modality || "Presencial",
-        enrollmentFee,
+        ...pricing,
         enrollmentPaymentInstructions,
         audience: audience || "Socios y voluntariado operativo",
         accessScope,
@@ -5421,7 +5429,7 @@ async function persistCourseEditorAndRender(course, successMessage) {
   // Send editor fields only; learner records remain server-owned and can be much larger.
   const fields = [
     "title", "courseClass", "type", "status", "startDate", "endDate", "hours", "capacity",
-    "summary", "modality", "enrollmentFee", "enrollmentPaymentInstructions",
+    "summary", "modality", "enrollmentFee", "memberEnrollmentFee", "nonMemberEnrollmentFee", "enrollmentPaymentInstructions",
     "audience", "accessScope", "enrollmentOpensAt", "enrollmentClosesAt", "coordinator", "instructorAssociateIds",
     "contentTemplate", "contentStatus", "objectives", "sessions", "modules", "resources", "questionBank",
     "materials", "evaluationCriteria",
@@ -6162,7 +6170,7 @@ function renderPublicCampusCourseList() {
             <span>${escapeHtml(formatDate(course.startDate) || "Fecha por anunciar")}</span>
             <span>${Number(course.hours || 0)} h</span>
             <span>${escapeHtml(seatsLabel)}</span>
-            ${Number(course.enrollmentFee || 0) > 0 ? `<span>${formatCurrency(course.enrollmentFee)}</span>` : `<span>Sin coste</span>`}
+            <span>${escapeHtml(courseFeeLabel(course, "member"))}</span>
           </div>
           <span class="eyebrow">${escapeHtml(enrollmentCall.helperLabel || "Accede creando tu cuenta solo campus o entrando con tu usuario actual.")}</span>
           ${isCourseOpenForEnrollment(course) ? '<a class="inline-button button-link" href="#publicCampusRegisterForm">Quiero apuntarme</a>' : ""}
@@ -10870,6 +10878,10 @@ function renderCourses() {
                         .join("")}
                     </select>
                   </label>
+                  <label class="inline-field studio-full" data-course-mode="course">
+                    Área o especialidad
+                    <input id="courseType" placeholder="Área o especialidad del curso" />
+                  </label>
                   <details class="studio-full" data-course-mode="course">
                     <summary>Opciones avanzadas de contenido (opcional)</summary>
                     <div class="studio-grid">
@@ -10883,10 +10895,6 @@ function renderCourses() {
                   </label>
                   <label class="inline-field studio-full" data-course-mode="course">
                     <span><input id="courseGenerateContent" type="checkbox" /> Crear modulos y tests desde la plantilla</span>
-                  </label>
-                  <label class="inline-field studio-full" data-course-mode="course">
-                    Area o especialidad
-                    <input id="courseType" placeholder="Area o especialidad del curso" />
                   </label>
                     </div>
                   </details>
@@ -10905,6 +10913,16 @@ function renderCourses() {
                   <label class="inline-field">
                     Plazas
                     <input id="courseCapacity" type="number" min="1" step="1" placeholder="Plazas" />
+                  </label>
+                  <label class="inline-field">
+                    Precio socio (€)
+                    <input id="courseMemberEnrollmentFee" type="number" min="0" step="0.01" value="0" />
+                    <span class="field-hint">0 = gratuito para socios.</span>
+                  </label>
+                  <label class="inline-field">
+                    Precio no socio (€)
+                    <input id="courseNonMemberEnrollmentFee" type="number" min="0" step="0.01" value="0" />
+                    <span class="field-hint">0 = gratuito para no socios.</span>
                   </label>
                   <label class="inline-field studio-full">
                     Indicaciones de pago / transferencia
@@ -14581,8 +14599,14 @@ function renderCourseWorkbench(course) {
               <input id="editCourseModality" value="${escapeHtml(course.modality || "Presencial")}" />
             </label>
             <label class="inline-field">
-              Importe inscripcion
-              <input id="editCourseEnrollmentFee" type="number" min="0" step="0.01" value="${Number(course.enrollmentFee || 0)}" />
+              Precio socio (€)
+              <input id="editCourseMemberEnrollmentFee" type="number" min="0" step="0.01" value="${getConfiguredCourseFee(course, "member") ?? ""}" />
+              <span class="field-hint">0 = gratuito para socios.</span>
+            </label>
+            <label class="inline-field">
+              Precio no socio (€)
+              <input id="editCourseNonMemberEnrollmentFee" type="number" min="0" step="0.01" value="${getConfiguredCourseFee(course, "external") ?? ""}" />
+              <span class="field-hint">0 = gratuito para no socios.</span>
             </label>
             <label class="inline-field">
               Publico objetivo
@@ -14831,7 +14855,7 @@ function renderCourseWorkbench(course) {
               <div class="timeline-item compact-timeline-item">
                 <span class="eyebrow">Inscripcion</span>
                 <strong>${escapeHtml(EnrollmentTime.courseWindowState(course) === "closed" ? "Inscripción cerrada" : course.status)}</strong>
-                <p>${course.enrollmentFee > 0 ? `${course.enrollmentFee} € por transferencia` : "Curso sin coste para el alumnado."}</p>
+                <p>${escapeHtml(courseFeeLabel(course, "member"))} · ${escapeHtml(courseFeeLabel(course, "external"))}</p>
               </div>
               <div class="timeline-item compact-timeline-item">
                 <span class="eyebrow">Accion recomendada</span>
@@ -15099,15 +15123,15 @@ function renderSelectedCourse(course) {
   const enrollmentMember = (state.members || []).find((item) => item.id === state.selectedMemberId);
   const isAssociateParticipant = (state.associates || []).some((associate) =>
     (enrollmentMember?.associateId && associate.id === enrollmentMember.associateId) ||
-    associate.linkedMemberId === state.selectedMemberId
+    associate.linkedMemberId === state.selectedMemberId ||
+    (!isPreviewMode && session?.accountId && associate.linkedAccountId === session.accountId)
   );
-  const enrollmentApplicableFee = Number(isAssociateParticipant
-    ? course.memberEnrollmentFee ?? course.enrollmentFee ?? 0
-    : course.nonMemberEnrollmentFee ?? course.enrollmentFee ?? 0);
+  const enrollmentApplicableFee = getConfiguredCourseFee(course, isAssociateParticipant ? "member" : "external");
+  const enrollmentPriceLabel = enrollmentApplicableFee === null ? "Por confirmar" : formatCourseFee(enrollmentApplicableFee);
   const certificateStoredAmount = enrollmentSubmission?.amount;
   const certificateAmount = certificateStoredAmount != null && certificateStoredAmount !== "" &&
     Number.isFinite(Number(certificateStoredAmount))
-    ? Number(certificateStoredAmount) : enrollmentApplicableFee;
+    ? Number(certificateStoredAmount) : enrollmentApplicableFee ?? 0;
   const canDownloadEnrollmentCertificate = !isPreviewMode && journey.enrolled &&
     enrollmentSubmission?.status === "confirmed" &&
     Number.isFinite(certificateAmount) && certificateAmount >= 0 &&
@@ -15139,8 +15163,10 @@ function renderSelectedCourse(course) {
           : enrollmentCall.scheduledMode
           ? `La inscripcion de este curso se abrira el ${enrollmentCall.opensAtLabel}. Hasta entonces puedes revisar el programa y las fechas.`
           : enrollmentRequiresPayment
-            ? "La inscripcion esta abierta. Puedes confirmar ahora tu solicitud como socio y adjuntar el justificante de transferencia."
-            : "La inscripcion esta abierta y no tiene coste. No necesitas justificante de pago."
+            ? "La inscripción está abierta. Puedes registrar tu solicitud y adjuntar el justificante de transferencia."
+            : enrollmentApplicableFee === 0
+              ? "La inscripción está abierta y no tiene coste. No necesitas justificante de pago."
+              : "La inscripción está abierta, pero el precio está por confirmar."
         : "Este curso no permite ahora mismo nuevas inscripciones directas.";
   const detailModes = [
       { key: "overview", label: isPracticalCourse ? "Resumen" : "Programa" },
@@ -15165,7 +15191,8 @@ function renderSelectedCourse(course) {
         <span class="small-chip">${formatDate(course.startDate)} - ${formatDate(course.endDate)}</span>
         <span class="small-chip">${escapeHtml(course.modality || "Presencial")}</span>
         <span class="small-chip">${course.hours} h</span>
-        <span class="small-chip">${course.enrollmentFee > 0 ? `${course.enrollmentFee} €` : "Sin coste"}</span>
+        <span class="small-chip">${escapeHtml(courseFeeLabel(course, "member"))}</span>
+        <span class="small-chip">${escapeHtml(courseFeeLabel(course, "external"))}</span>
         <span class="small-chip">${escapeHtml(enrollmentCall.statusLabel)}</span>
       </div>
 
@@ -15279,11 +15306,11 @@ function renderSelectedCourse(course) {
                     <div class="module-head">
                       <div>
                         <p class="eyebrow">Solicitud de inscripcion</p>
-                        <h4>${enrollmentRequiresPayment ? "Confirma tu plaza y adjunta el justificante" : "Confirma tu inscripcion sin coste"}</h4>
-                        <p class="muted">${enrollmentRequiresPayment ? "Puedes adjuntar el justificante ahora o aportarlo después." : "No necesitas realizar ningun pago ni aportar justificante."}</p>
+                        <h4>${enrollmentCall.waitlistMode ? "Solicita un puesto en la lista de espera" : "Confirma tu solicitud de inscripción"}</h4>
+                        <p class="muted">${enrollmentRequiresPayment ? "Puedes adjuntar el justificante ahora o aportarlo después." : enrollmentApplicableFee === 0 ? "No necesitas realizar ningún pago ni aportar justificante." : "El precio está por confirmar."}</p>
                       </div>
                       <div class="chip-row compact-chip-row">
-                        <span class="small-chip">${course.enrollmentFee > 0 ? `${course.enrollmentFee} €` : "Sin coste"}</span>
+                        <span class="small-chip" data-enrollment-applicable-price>Tu precio: ${escapeHtml(enrollmentPriceLabel)}</span>
                         <span class="small-chip">${escapeHtml(enrollmentCall.closedMode ? "Inscripción cerrada" : course.status)}</span>
                         <span class="small-chip">${escapeHtml(enrollmentCall.statusLabel)}</span>
                       </div>
@@ -15298,7 +15325,7 @@ function renderSelectedCourse(course) {
                       <strong>${escapeHtml(enrollmentCall.audienceLabel)}</strong>
                       <p class="muted">${escapeHtml(enrollmentCall.audienceHint)}</p>
                     </div>
-                    <p class="muted">Precio socios: ${Number(course.memberEnrollmentFee ?? course.enrollmentFee ?? 0).toLocaleString("es-ES")} € · Precio no socios: ${Number(course.nonMemberEnrollmentFee ?? course.enrollmentFee ?? 0).toLocaleString("es-ES")} €</p>
+                    <p class="muted">${escapeHtml(courseFeeLabel(course, "member"))} · ${escapeHtml(courseFeeLabel(course, "external"))}</p>
                     <form id="courseEnrollmentForm" class="studio-grid">
                       ${enrollmentRequiresPayment ? `
                       <p class="muted studio-full">El importe aplicable se calcula automáticamente según tu condición de socio. No es necesario introducirlo.</p>
@@ -15323,7 +15350,7 @@ function renderSelectedCourse(course) {
                       <div class="timeline-item studio-full">
                         <span class="eyebrow">Confirmacion</span>
                         <strong>${enrollmentCall.waitlistMode ? "Entraras en lista de espera" : "Se registrara tu solicitud"}</strong>
-                        <p class="muted">Al pulsar confirmar, tu solicitud quedara registrada en el curso.${enrollmentRequiresPayment ? " El equipo podra revisar el justificante si lo has adjuntado." : " No se requiere pago."} ${enrollmentCall.waitlistMode ? "Ahora mismo no quedan plazas libres y pasaras a lista de espera hasta que se libere una." : "Si el curso se completa despues, el sistema seguira gestionando las plazas y la espera automaticamente."}</p>
+                        <p class="muted">Al pulsar confirmar, tu solicitud quedara registrada en el curso.${enrollmentRequiresPayment ? " El equipo podra revisar el justificante si lo has adjuntado." : enrollmentApplicableFee === 0 ? " No se requiere pago." : ""} ${enrollmentCall.waitlistMode ? "Ahora mismo no quedan plazas libres y pasaras a lista de espera hasta que se libere una." : "Si el curso se completa despues, el sistema seguira gestionando las plazas y la espera automaticamente."}</p>
                       </div>
                       <div class="chip-row studio-full">
                         <button class="primary-button enrollment-call-button" type="submit">${enrollmentCall.waitlistMode ? "Confirmar lista de espera" : "Confirmar inscripcion"}</button>
@@ -15968,7 +15995,7 @@ function renderCourseCard(course, role) {
   fragment.querySelector('[data-slot="title"]').textContent = course.title;
   fragment.querySelector('[data-slot="summary"]').textContent = [
     course.summary,
-    `Precio socios: ${Number(course.memberEnrollmentFee ?? course.enrollmentFee ?? 0) > 0 ? `${Number(course.memberEnrollmentFee ?? course.enrollmentFee).toLocaleString("es-ES")} €` : "Gratuito"}`,
+    courseFeeLabel(course, "member"),
     getCourseTemplateLabel(course.contentTemplate || inferCourseTemplate(course)),
     `${(course.modules || []).length} modulo(s)`,
     `${getPublishedLessonCount(course)} leccion(es) publicadas`,
@@ -16971,7 +16998,6 @@ function normalizeCourse(course) {
     contentStatus: course.contentStatus || "draft",
     certificateCity: escapeHtml.normalizeDisplayText(course.certificateCity || ""),
     certificateContents: Array.isArray(course.certificateContents) ? course.certificateContents.map((item) => escapeHtml.normalizeDisplayText(item)) : [],
-    enrollmentFee: Number(course.enrollmentFee || 0),
     enrollmentPaymentInstructions: escapeHtml.normalizeDisplayText(course.enrollmentPaymentInstructions || ""),
     enrollmentSubmissions: Array.isArray(course.enrollmentSubmissions)
       ? course.enrollmentSubmissions.map((submission, submissionIndex) => ({
@@ -19226,7 +19252,7 @@ function renderCompactCourseCard(course, role = "member") {
   const statusLabel = hasDiploma ? "Diploma disponible" : isWaiting ? "En espera" : isEnrolled ? "Inscrito" : !isMember ? course.status : enrollmentCall.closedMode ? "Inscripción cerrada" : enrollmentCall.scheduledMode ? "Apertura programada" : canEnroll ? enrollmentCall.waitlistMode ? "Lista de espera" : "Inscripción abierta" : course.status;
   const accessLabel = COURSE_ACCESS_SCOPE_LABELS[normalizeCourseAccessScope(course.accessScope, course.audience)] || "Solo socios";
   const dateLabel = course.startDate ? `${formatDate(course.startDate)}${course.endDate && course.endDate !== course.startDate ? ` — ${formatDate(course.endDate)}` : ""}` : "Fecha por confirmar";
-  const fee = Number(course.enrollmentFee) || 0;
+  const memberFee = getConfiguredCourseFee(course, "member");
   return `
     <article class="compact-course-card course-preview-card ${normalizeCourseClass(course.courseClass) === "practico" ? "course-preview-practical" : ""} ${isEnrolled ? "compact-course-card-active" : ""}" data-course-card-id="${escapeHtml(course.id)}">
       <div class="course-preview-band">
@@ -19240,7 +19266,7 @@ function renderCompactCourseCard(course, role = "member") {
         <dl class="course-preview-facts">
           <div><dt>Duración</dt><dd>${escapeHtml(course.hours)} h</dd></div>
           <div><dt>Plazas ocupadas</dt><dd>${getCourseEnrolledCount(course)} / ${escapeHtml(course.capacity)}</dd></div>
-          <div><dt>Importe</dt><dd>${fee > 0 ? `${escapeHtml(fee)} €` : "Gratuito"}</dd></div>
+          <div><dt>Precio socios:</dt><dd>${escapeHtml(memberFee === null ? "Por confirmar" : memberFee === 0 ? "Gratuito para socios" : formatCourseFee(memberFee))}</dd></div>
         </dl>
         <p class="course-preview-access">${escapeHtml(accessLabel)}${isMember && !isEnrolled && !isWaiting && !hasDiploma && (canEnroll || enrollmentCall.scheduledMode) ? ` · ${escapeHtml(enrollmentCall.statusLabel)}` : ""}</p>
         <div class="compact-course-footer course-preview-actions">
@@ -19552,6 +19578,19 @@ function readCourseTrimmedValue(id, fallback = "") {
 function readCourseNumberValue(id, fallback = 0) {
   const element = document.getElementById(id);
   return element ? Number(element.value || 0) : fallback;
+}
+
+function readCourseEditorPricing(form, course) {
+  const values = {};
+  for (const [field, input] of [
+    ["memberEnrollmentFee", "#editCourseMemberEnrollmentFee"],
+    ["nonMemberEnrollmentFee", "#editCourseNonMemberEnrollmentFee"]
+  ]) {
+    const price = parseConfiguredFee(form?.querySelector(input)?.value);
+    if (price !== null) values[field] = price;
+    else if (parseConfiguredFee(course[field]) !== null) values[field] = course[field];
+  }
+  return values;
 }
 
 function renderCourseResourceEditor(resource, resourceIndex) {
@@ -20066,7 +20105,7 @@ function readCourseEditorDraft(course) {
     capacity: readCourseNumberValue("editCourseCapacity", course.capacity || 0),
     summary: readCourseTrimmedValue("editCourseSummary", course.summary || ""),
     modality: readCourseTrimmedValue("editCourseModality", course.modality || "Presencial"),
-    enrollmentFee: readCourseNumberValue("editCourseEnrollmentFee", course.enrollmentFee || 0),
+    ...readCourseEditorPricing(document.getElementById("courseEditForm"), course),
     enrollmentPaymentInstructions: readCourseTrimmedValue(
       "editCourseEnrollmentInstructions",
       course.enrollmentPaymentInstructions || ""

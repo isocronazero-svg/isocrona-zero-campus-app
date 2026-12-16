@@ -46,3 +46,24 @@ export function formatCourseFee(value) {
     maximumFractionDigits: 2
   }).format(fee);
 }
+
+
+// Display must not turn a missing price into a promise of free enrollment.
+export function parseConfiguredFee(value) {
+  if ((typeof value !== "number" && typeof value !== "string") ||
+      (typeof value === "string" && !value.trim())) return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 ? Math.round(amount * 100) / 100 : null;
+}
+
+export function getConfiguredCourseFee(course, participantType) {
+  const field = participantType === "member" ? "memberEnrollmentFee" : "nonMemberEnrollmentFee";
+  return parseConfiguredFee(course?.[field]) ?? parseConfiguredFee(course?.enrollmentFee);
+}
+
+export function courseFeeLabel(course, participantType) {
+  const group = participantType === "member" ? "socios" : "no socios";
+  const price = getConfiguredCourseFee(course, participantType);
+  if (price === 0) return `Gratuito para ${group}`;
+  return `Precio ${group}: ${price === null ? "por confirmar" : formatCourseFee(price)}`;
+}

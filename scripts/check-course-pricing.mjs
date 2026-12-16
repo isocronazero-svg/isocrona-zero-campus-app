@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { Readable } from "node:stream";
 import {
-  adaptStatePricing,
-  applyCoursePricingToRequestBody,
-  resetCoursePricingEnhancerForTests
-} from "../public/assets/js/app/campus/coursePricingEnhancer.js";
+  courseFeeLabel,
+  getConfiguredCourseFee,
+  parseConfiguredFee
+} from "../public/assets/js/app/campus/coursePricing.js";
 
 const require = createRequire(import.meta.url);
 const {
@@ -146,31 +146,18 @@ const { readJsonBody } = require("../server/http.js");
 }
 
 {
-  const requestBody = { course: { title: "Curso" } };
-  applyCoursePricingToRequestBody(requestBody, { memberEnrollmentFee: 0, nonMemberEnrollmentFee: 60 });
-  assert.deepEqual(requestBody.course, {
-    title: "Curso",
-    memberEnrollmentFee: 0,
-    nonMemberEnrollmentFee: 60,
-    enrollmentFee: 60
-  });
-
-  const memberState = adaptStatePricing({
-    role: "member",
-    selectedAssociateId: "associate-1",
-    selectedCourseId: "course-1",
-    courses: [{ id: "course-1", enrollmentFee: 60, memberEnrollmentFee: 0, nonMemberEnrollmentFee: 60 }]
-  });
-  assert.equal(memberState.courses[0].enrollmentFee, 0);
-
-  const externalState = adaptStatePricing({
-    role: "member",
-    selectedAssociateId: null,
-    selectedCourseId: "course-2",
-    courses: [{ id: "course-2", enrollmentFee: 60, memberEnrollmentFee: 0, nonMemberEnrollmentFee: 60 }]
-  });
-  assert.equal(externalState.courses[0].enrollmentFee, 0, "El listado debe mostrar el precio de socios también a visitantes externos");
-  resetCoursePricingEnhancerForTests();
+  const asymmetric = { enrollmentFee: 130, memberEnrollmentFee: 80, nonMemberEnrollmentFee: 130 };
+  assert.match(courseFeeLabel(asymmetric, "member"), /^Precio socios: 80\s*€$/);
+  assert.match(courseFeeLabel(asymmetric, "external"), /^Precio no socios: 130\s*€$/);
+  assert.equal(courseFeeLabel({ ...asymmetric, memberEnrollmentFee: 0 }, "member"), "Gratuito para socios");
+  assert.equal(courseFeeLabel({}, "member"), "Precio socios: por confirmar");
+  assert.equal(courseFeeLabel({ memberEnrollmentFee: "" }, "member"), "Precio socios: por confirmar");
+  assert.equal(getConfiguredCourseFee({ enrollmentFee: 42, memberEnrollmentFee: null }, "member"), 42);
+  assert.equal(getConfiguredCourseFee({ enrollmentFee: 42, memberEnrollmentFee: 0 }, "member"), 0);
+  assert.equal(getConfiguredCourseFee({ enrollmentFee: 42 }, "external"), 42);
+  assert.equal(parseConfiguredFee(""), null);
+  assert.equal(parseConfiguredFee(false), null);
+  assert.equal(parseConfiguredFee("0"), 0);
 }
 
 console.log("Course pricing V1.1: precios, persistencia, UI y autoridad de servidor OK.");

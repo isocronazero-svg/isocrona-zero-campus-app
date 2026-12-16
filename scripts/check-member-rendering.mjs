@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { getConfiguredCourseFee, formatCourseFee, parseConfiguredFee, courseFeeLabel } from "../public/assets/js/app/campus/coursePricing.js";
 import feePolicy from "../public/membership-fee-policy.js";
 
 const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -80,9 +81,9 @@ for (const [modules, expected] of [[[], 0], [undefined, 1], [[{ title: "Conserva
   });
   assert.equal(normalized.modules.length, expected);
 }
-const draft = vm.runInNewContext(`${source("readCourseEditorDraft")}\nreadCourseEditorDraft(course);`, {
+const draft = vm.runInNewContext(`${source("readCourseEditorPricing")}\n${source("readCourseEditorDraft")}\nreadCourseEditorDraft(course);`, {
   course: { modules: [], resources: [], sessions: [{ title: "Presencial" }] },
-  document: { getElementById: id => id === "courseEditForm" ? {} : null }, normalizeCourse: c => c,
+  document: { getElementById: id => id === "courseEditForm" ? { querySelector: () => null } : null }, normalizeCourse: c => c, parseConfiguredFee,
   hasCourseModuleEditors: () => false, hasCourseResourceEditors: () => false,
   readInstructorSelection: (_, fallback) => fallback || [], readJourneyClassification: () => ({}),
   readCourseSharedTestSelection: () => ({}), readCourseTrimmedValue: (_, fallback) => fallback,
@@ -169,7 +170,8 @@ function renderEnrollment({ fee = 0, submission = null, waiting = false, full = 
     course: { ...course, title: "Curso QA", status: "Inscripcion abierta", capacity: 10,
       enrollmentFee: fee, enrollmentPaymentInstructions: "Transferencia QA", hours: 1 },
     state: { selectedMemberId: "member-qa", memberNotifications: notifications }, learnerCourseDetailsMode: mode, learnerEnrollmentIntent: intent,
-    escapeHtml, formatDate: String, isAdminView: () => false, isMemberPreviewSession: () => preview,
+    escapeHtml, formatDate: String, getConfiguredCourseFee, formatCourseFee, courseFeeLabel,
+    isAdminView: () => false, isMemberPreviewSession: () => preview,
     normalizeCourseClass: () => "teorico", describeCourseType: () => "Curso",
     getLearnerCourseJourney: () => ({ ...emptyJourney, enrolled: Boolean(submission) && !waiting, waiting }),
     getCertificateSections: () => [], getVisibleCourseResources: () => [],
@@ -189,7 +191,7 @@ for (const fee of [0, 25]) {
     assert.equal(html.includes(`id="${id}"`), fee > 0, `${id} for fee ${fee}`);
   }
   assert.equal(html.includes("Indicaciones de pago"), fee > 0);
-  if (!fee) assert.match(html, /Confirma tu inscripcion sin coste/);
+  if (!fee) assert.match(html, /Tu precio: Sin coste/);
 }
 const freeSubmission = { status: "confirmed", amount: 0, method: "Transferencia", note: "Nota <QA>" };
 for (const waiting of [false, true]) {
@@ -339,7 +341,7 @@ for (const scenario of ["available", "mine", "waiting", "history", "full", "sche
   if (scenario === "paid") course.enrollmentFee = 25;
   const member = scenario !== "admin";
   const ctx = {
-    course, role: member ? "member" : "admin", state: { selectedMemberId: "member" }, escapeHtml,
+    getConfiguredCourseFee, formatCourseFee, course, role: member ? "member" : "admin", state: { selectedMemberId: "member" }, escapeHtml,
     normalizeCourseClass: v => v, describeCourseType: () => "Práctico", formatDate: v => v,
     normalizeCourseAccessScope: () => "members", COURSE_ACCESS_SCOPE_LABELS: { members: "Solo socios" },
     getCourseEnrolledCount: c => c.enrolledIds.length,
@@ -358,8 +360,8 @@ for (const scenario of ["available", "mine", "waiting", "history", "full", "sche
   if (["scheduled", "closed", "preview", "admin"].includes(scenario)) assert.doesNotMatch(html, /data-action="prepare-course-enrollment"/);
   if (scenario === "scheduled") assert.match(html, /Ver apertura/);
   if (scenario === "full") assert.match(html, /Unirme a lista de espera/);
-  if (scenario === "paid") assert.match(html, /25 €/);
-  if (scenario === "available") assert.match(html, /Gratuito/);
+  if (scenario === "paid") assert.match(html, /25\s*€/);
+  if (scenario === "available") assert.match(html, /Gratuito para socios/);
 }
 const filterStart = app.indexOf('  if (action === "set-course-catalog-filter") {');
 const filterEnd = app.indexOf('\n  if (action ===', filterStart + 1);
