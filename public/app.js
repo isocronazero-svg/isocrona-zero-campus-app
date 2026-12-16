@@ -4326,29 +4326,25 @@ document.addEventListener("submit", async (event) => {
       return;
     }
 
-    const nextResponse = {
-      id: getCourseFeedbackResponse(course, memberId)?.id || `feedback-${Date.now()}`,
-      memberId,
-      submittedAt: new Date().toISOString(),
-      activityScore: Number(document.getElementById("courseFeedbackactivity")?.value || 5),
-      contentsScore: Number(document.getElementById("courseFeedbackcontents")?.value || 5),
-      organizationScore: Number(document.getElementById("courseFeedbackorganization")?.value || 5),
-      teacherClarityScore: Number(document.getElementById("courseFeedbackteacherClarity")?.value || 5),
-      teacherUsefulnessScore: Number(document.getElementById("courseFeedbackteacherUsefulness")?.value || 5),
-      teacherSupportScore: Number(document.getElementById("courseFeedbackteacherSupport")?.value || 5),
-      recommendationScore: Number(document.getElementById("courseFeedbackrecommendation")?.value || 5),
+    const useSaved = event.submitter?.value === "use-saved";
+    const nextResponse = useSaved ? { useSaved: true } : {
+      activityScore: Number(document.getElementById("courseFeedbackactivity")?.value),
+      contentsScore: Number(document.getElementById("courseFeedbackcontents")?.value),
+      organizationScore: Number(document.getElementById("courseFeedbackorganization")?.value),
+      teacherClarityScore: Number(document.getElementById("courseFeedbackteacherClarity")?.value),
+      teacherUsefulnessScore: Number(document.getElementById("courseFeedbackteacherUsefulness")?.value),
+      teacherSupportScore: Number(document.getElementById("courseFeedbackteacherSupport")?.value),
+      recommendationScore: Number(document.getElementById("courseFeedbackrecommendation")?.value),
       comment: document.getElementById("courseFeedbackComment")?.value.trim() || "",
       teacherComment: document.getElementById("courseFeedbackTeacherComment")?.value.trim() || ""
     };
-
-    course.feedbackResponses = [
-      ...(course.feedbackResponses || []).filter((response) => response.memberId !== memberId),
-      nextResponse
-    ];
-
-    addActivity("member", session.name, `Ha enviado la valoracion del curso ${course.title}`);
-    await persistAndRender("Valoracion enviada correctamente");
-    learnerCourseWorkspaceMode = "feedback";
+    await invokeJsonAction(
+      `/api/member/courses/${encodeURIComponent(course.id)}/feedback`,
+      nextResponse,
+      "Valoración enviada correctamente",
+      "POST",
+      event.target
+    );
     return;
   }
 
@@ -5550,15 +5546,9 @@ function mergeScopedMemberChangesIntoFullState(fullState, scopedState, memberId)
       nextContentProgress[memberId] = structuredClone(scopedCourse.contentProgress[memberId]);
     }
 
-    const nextFeedbackResponses = [
-      ...((course.feedbackResponses || []).filter((response) => response.memberId !== memberId)),
-      ...((scopedCourse.feedbackResponses || []).filter((response) => response.memberId === memberId))
-    ];
-
     return {
       ...course,
-      contentProgress: nextContentProgress,
-      feedbackResponses: nextFeedbackResponses
+      contentProgress: nextContentProgress
     };
   });
 
@@ -15425,7 +15415,7 @@ function renderMemberCourseWorkspace(course, options = {}) {
     ? learnerCourseWorkspaceMode
     : learnerModes[0].key;
   const learnerHeroText = journey.hasDiploma
-    ? "Curso cerrado. Tu documento final se descarga desde Mis diplomas."
+    ? "Tu diploma está disponible para descargar."
     : isPracticalCourse
       ? "Consulta la documentacion visible del practico y completa solo lo necesario para cerrarlo."
       : course.summary || "Curso listo para empezar.";
@@ -15550,7 +15540,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
   let primaryActionHtml = "";
 
   if (journey.hasDiploma) {
-    primaryActionHtml = `<button class="primary-button" data-action="set-campus-section-mode" data-mode="diplomas">Ir a Mis diplomas</button>`;
+    primaryActionHtml = `<a class="button-link" href="/api/diplomas/${encodeURIComponent(course.id)}/${encodeURIComponent(memberId)}.pdf">Descargar diploma (PDF)</a>`;
   } else if (!journey.enrolled && !journey.waiting) {
     primaryActionHtml = `<button class="primary-button" data-action="select-course" data-course-id="${course.id}">Ver inscripción</button>`;
   } else if (journey.waiting) {
@@ -15568,7 +15558,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
       <div>
         <strong>${
           journey.hasDiploma
-            ? "Curso cerrado"
+            ? "Diploma disponible"
             : journey.waiting
               ? "Tu plaza sigue en espera"
               : !journey.enrolled
@@ -15579,7 +15569,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
         }</strong>
         <p class="muted">${
           journey.hasDiploma
-            ? "Ya puedes descargar tu diploma desde Mis diplomas."
+            ? "Ya puedes descargar tu diploma aquí. También lo encontrarás en Mis diplomas."
             : warningText
               ? `No podras avanzar hasta completar esto: ${escapeHtml(warningText)}.`
               : "No hay bloqueos activos. Sigue con el curso."
@@ -19113,17 +19103,20 @@ function renderCourseFeedbackForm(course, memberId, options = {}) {
             .join("")}
           <label class="inline-field studio-full">
             Comentario sobre la actividad
-            <textarea id="courseFeedbackComment" ${disabledAttr} placeholder="Que te ha resultado mas util, que mejorarias, que te ha faltado...">${escapeHtml(response?.comment || "")}</textarea>
+            <textarea id="courseFeedbackComment" maxlength="4000" ${disabledAttr} placeholder="Que te ha resultado mas util, que mejorarias, que te ha faltado...">${escapeHtml(response?.comment || "")}</textarea>
           </label>
           <label class="inline-field studio-full">
             Comentario sobre el equipo docente
-            <textarea id="courseFeedbackTeacherComment" ${disabledAttr} placeholder="Valora claridad, acompanamiento, dinamica o propuestas de mejora.">${escapeHtml(response?.teacherComment || "")}</textarea>
+            <textarea id="courseFeedbackTeacherComment" maxlength="4000" ${disabledAttr} placeholder="Valora claridad, acompanamiento, dinamica o propuestas de mejora.">${escapeHtml(response?.teacherComment || "")}</textarea>
           </label>
         </div>
         ${
           previewOnly
             ? `<p class="muted">Vista previa de alumno: este formulario esta bloqueado porque estas viendo el aula desde administracion.</p>`
-            : `<div class="chip-row"><button class="primary-button" type="submit">${response ? "Actualizar valoracion" : "Enviar valoracion"}</button></div>`
+            : `<div class="chip-row"><button class="primary-button" type="submit">${response ? "Actualizar valoracion" : "Enviar valoracion"}</button>
+              ${response && course.feedbackRequiredForDiploma && !course.diplomaReady.includes(memberId)
+                ? '<button class="ghost-button" type="submit" value="use-saved">Comprobar diploma</button>' : ""}
+            </div>`
         }
       </form>
     </div>

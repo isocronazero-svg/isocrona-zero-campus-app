@@ -114,6 +114,8 @@ function capture(state) {
     academicCourses: new Map((state.courses || []).map(course => [course.id, structuredClone({
       attendance: course.attendance, evaluations: course.evaluations, diplomaReady: course.diplomaReady
     })])),
+    feedbackCourses: new Map((state.courses || []).map(course =>
+      [course.id, structuredClone(course.feedbackResponses || [])])),
     enrollmentCourses: new Map((state.courses || []).map(course => [course.id, snapshotEnrollment(course)])),
     instructorFlags: new Map((state.associates || []).map(item => [item.id, item.instructorEnabled === true])),
     smtp: structuredClone(state.settings?.smtp),
@@ -205,6 +207,15 @@ function mergeConcurrentAccessChanges(state, baseline, current, instructorUpdate
       before.enrollmentSubmissions,
       latest.enrollmentSubmissions
     );
+  }
+  // Preserve another participant's response if a request wrote it during an async save.
+  if (baseline) for (const course of state.courses || []) {
+    const before = baseline.feedbackCourses.get(course.id);
+    const latest = current.feedbackCourses.get(course.id);
+    if (!latest || JSON.stringify(before) === JSON.stringify(latest)) continue;
+    course.feedbackResponses = before
+      ? mergeRecordListDelta(course.feedbackResponses, before, latest)
+      : structuredClone(latest);
   }
   // An async writer may predate a synchronous academic correction/closure. Never roll it back or issue from its stale grades.
   if (baseline) for (const course of state.courses || []) {

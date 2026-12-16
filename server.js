@@ -6612,6 +6612,8 @@ const server = http.createServer(async (req, res) => {
         }
         // The course API owns explicit deadlines; old whole-state forms must not reopen enrollment.
         if (current) course.enrollmentClosesAt = current.enrollmentClosesAt || "";
+        // Whole-state saves never replace a learner's dedicated feedback submissions.
+        if (current) course.feedbackResponses = structuredClone(current.feedbackResponses || []);
         // Once saved by the diploma editor, certificate settings are owned by its dedicated route.
         if (current?.certificateRevision) Object.assign(course, getCourseCertificateSettings(current));
         else delete course.certificateRevision;
@@ -8914,6 +8916,69 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  const memberFeedbackMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([^/]+)\/feedback$/);
+  if (memberFeedbackMatch && req.method === "POST") {
+    res.setHeader("Cache-Control", "no-store");
+    try {
+      if (!requireAuthenticatedAccount(req, res, readState())) return;
+      const payload = await readJsonBody(req, payloadLimitBytes.courseFeedback);
+      // Re-read after body IO. No awaited operation between validation and persisting.
+      const state = readState();
+      const account = requireAuthenticatedAccount(req, res, state);
+      if (!account || !requireAdminPasswordUpdated(res, account)) return;
+      const course = (state.courses || []).find(item => item.id === decodeURIComponent(memberFeedbackMatch[1]));
+      const memberId = account.memberId;
+      if (!course?.feedbackEnabled || !memberId || !(course.enrolledIds || []).includes(memberId) ||
+          (course.waitingIds || []).includes(memberId) ||
+          !(state.members || []).some(member => member.id === memberId) ||
+          isAssociateAccessLimitedByQuota(resolveAssociateForAuthenticatedAccount(state, account))) {
+        return sendJson(res, 403, { ok: false, error: "No puedes enviar la valoración de este curso" });
+      }
+
+      const previous = (course.feedbackResponses || []).find(row => row.memberId === memberId);
+      let changed = false;
+      if (payload?.useSaved === true) {
+        if (!previous) return sendJson(res, 400, { ok: false, error: "Primero debes enviar la valoración" });
+      } else {
+        const response = {
+          id: previous?.id || `feedback-${randomUUID()}`,
+          memberId,
+          submittedAt: previous?.submittedAt || new Date().toISOString()
+        };
+        for (const field of ["activityScore", "contentsScore", "organizationScore", "teacherClarityScore",
+          "teacherUsefulnessScore", "teacherSupportScore", "recommendationScore"]) {
+          const value = payload?.[field];
+          if (!Number.isInteger(value) || value < 1 || value > 5) {
+            return sendJson(res, 400, { ok: false, error: "Indica una valoración de 1 a 5 en cada pregunta" });
+          }
+          response[field] = value;
+        }
+        for (const field of ["comment", "teacherComment"]) {
+          const value = payload?.[field] ?? "";
+          if (typeof value !== "string" || value.length > 4000) {
+            return sendJson(res, 400, { ok: false, error: "Utiliza hasta 4000 caracteres por comentario" });
+          }
+          response[field] = value.trim();
+        }
+        changed = !previous || Object.keys(response).some(field => response[field] !== previous[field]);
+        if (changed) {
+          course.feedbackResponses = [...(course.feedbackResponses || []).filter(row => row.memberId !== memberId), response];
+          appendActivity(state, account.role, account.name, `Ha enviado la valoracion del curso ${course.title}`);
+        }
+      }
+
+      const issuedNow = issueEligibleFeedbackDiploma(state, course, memberId);
+      if (issuedNow || changed) writeState(state);
+      const diplomaReady = (course.diplomaReady || []).includes(memberId);
+      const message = diplomaReady ? "Tu diploma está disponible" : payload?.useSaved === true
+        ? "La valoración ya está registrada. El diploma aún no está disponible."
+        : "Valoración enviada correctamente";
+      return sendJson(res, 200, { ok: true, diplomaReady, message });
+    } catch (error) {
+      return sendJsonError(res, error, "No se pudo guardar la valoración");
+    }
+  }
+
 const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([^/]+)\/enroll$/);
   if (memberEnrollMatch && req.method === "POST") {
     let state = null;
@@ -9400,7 +9465,10 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
       const changes = payload ? normalizeCourseAcademicChanges(payload) : null;
       const blocked = [];
       if (changes) {
-        ids.forEach(id => applyCourseAcademicChanges(course, id, changes));
+        ids.forEach(id => {
+          applyCourseAcademicChanges(course, id, changes);
+          issueEligibleFeedbackDiploma(state, course, id);
+        });
       } else {
         for (const id of ids) {
           const blockers = getCourseMemberDiplomaBlockers(state, course, id);
@@ -14002,6 +14070,19 @@ function getCourseMemberDiplomaBlockers(state, course, memberId) {
   }
   if (!hasMemberDocumentId(state, member)) blockers.push("DNI/NIE");
   return blockers;
+}
+
+// A learner's survey can release only their own eligible diploma, without SMTP or other automations.
+function issueEligibleFeedbackDiploma(state, course, memberId) {
+  if (!state.settings?.automation?.autoGenerateDiplomas || !course.feedbackEnabled ||
+      !course.feedbackRequiredForDiploma || !isCourseDiplomaWindowOpen(course) ||
+      !(course.enrolledIds || []).includes(memberId) || (course.waitingIds || []).includes(memberId) ||
+      (course.diplomaReady || []).includes(memberId) ||
+      !(course.feedbackResponses || []).some(row => row.memberId === memberId) ||
+      getCourseMemberDiplomaBlockers(state, course, memberId).length ||
+      !isMemberContentReadyForDiplomaServer(course, memberId)) return false;
+  course.diplomaReady = mergeDiplomaReadyIds(course.diplomaReady, [memberId]);
+  return true;
 }
 
 function generateEligibleCourseDiplomas(state, course) {
