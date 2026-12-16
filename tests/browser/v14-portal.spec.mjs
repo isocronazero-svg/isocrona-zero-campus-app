@@ -18,7 +18,7 @@ function dayFromNow(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false, reviewDiplomas = false } = {}) {
+async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false, reviewDiplomas = false, externalMissingDni = false, externalAttendance = 50 } = {}) {
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
   const port = portProbe.address().port;
@@ -46,7 +46,8 @@ async function createCampus({ teacher = false, applications = false, attachments
     role: user.role || "member", mustChangePassword: id === "admin" && adminPasswordChange
   }));
   seed.members = seed.accounts.map(({ memberId, name, email, associateId }) => ({
-    id: memberId, name, email, associateId, dni: "00000000T", certifications: []
+    id: memberId, name, email, associateId,
+    dni: externalMissingDni && memberId === "external" ? "" : "00000000T", certifications: []
   }));
   seed.associates = ["member", "limited"].map((id) => ({
     id: `associate-${id}`, firstName: users[id].name, lastName: "Sintético",
@@ -76,7 +77,8 @@ async function createCampus({ teacher = false, applications = false, attachments
     Object.assign(seed.courses[2], {
       title: "Encuesta de detectores QA", status: "Cierre pendiente", accessScope: "public",
       enrolledIds: ["member", "external"], feedbackEnabled: true, feedbackRequiredForDiploma: true,
-      attendance: { member: 100, external: 50 }, evaluations: { member: "Apto", external: "Apto" },
+      attendance: { member: 100, ...(externalAttendance == null ? {} : { external: externalAttendance }) },
+      evaluations: { member: "Apto", external: "Apto" },
       enrollmentSubmissions: ["member", "external"].map(memberId => ({
         id: `review-enrollment-${memberId}`, memberId, status: "confirmed",
         amount: 0, paymentStatus: "not-required", participantType: memberId === "member" ? "member" : "external"
@@ -912,7 +914,8 @@ test("la navegación aplica los accesos de socio, externo, cuota pendiente y adm
 
 for (const width of [360, 390, 1440]) {
   test("aula: siguiente paso y Material sin desbordamiento a " + width + " px", async ({ browser }, testInfo) => {
-    const campus = await createCampus({ reviewDiplomas: true });
+    const externalAttendance = width === 360 ? null : 0;
+    const campus = await createCampus({ reviewDiplomas: true, externalMissingDni: true, externalAttendance });
     let page;
     try {
       page = await openAs(browser, campus, "external", { viewport: { width, height: 900 }, isMobile: width < 600, hasTouch: width < 600 });
@@ -924,7 +927,21 @@ for (const width of [360, 390, 1440]) {
       const card = panel.getByRole("region", { name: "Qué te toca ahora" });
       await expect(card).toContainText("Responde la encuesta");
       await expect(card).toContainText("Lo gestiona el instructor");
-      await expect(card).toContainText(/Asistencia registrada:.*50/);
+      if (externalAttendance == null) {
+        await expect(card).toContainText("El instructor aún no ha registrado la asistencia");
+        await expect(card).not.toContainText("Asistencia registrada: 0 %");
+      } else {
+        await expect(card).toContainText("Asistencia registrada: 0 %");
+      }
+      const statePath = campus.baseURL + "/api/state";
+      const scoped = await (await page.request.get(statePath)).json();
+      const attendance = state => state.courses.find(course => course.id === "history-qa").attendance;
+      const expectedAttendance = externalAttendance == null ? {} : { external: 0 };
+      expect(attendance(scoped)).toEqual(expectedAttendance);
+      attendance(scoped).external = 100;
+      const ignoredAcademicChange = await page.request.post(statePath, { data: scoped });
+      expect(ignoredAcademicChange.status()).toBe(200);
+      expect(attendance(await (await page.request.get(statePath)).json())).toEqual(expectedAttendance);
       await expect(card).not.toContainText("Curso al día");
       const survey = card.getByRole("button", { name: "Ir a valoración" });
       const material = panel.getByRole("group", { name: "Secciones del aula" }).getByRole("button", { name: "Material", exact: true });
@@ -934,7 +951,12 @@ for (const width of [360, 390, 1440]) {
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
       await survey.click();
-      await expect(panel.locator("#courseFeedbackForm")).toBeVisible();
+      const form = panel.locator("#courseFeedbackForm");
+      await expect(form).toBeVisible();
+      await form.getByRole("button", { name: "Enviar valoracion", exact: true }).click();
+      await expect(card).toContainText("Falta registrar tu DNI o NIE");
+      await expect(card).toContainText("Contacta con la organización");
+      await expect(card.getByRole("button", { name: /ficha|socio/i })).toHaveCount(0);
       await material.click();
       await expect(material).toHaveAttribute("aria-pressed", "true");
       await expect(panel.getByRole("heading", { name: "Material del curso" })).toBeVisible();

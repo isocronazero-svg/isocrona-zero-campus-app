@@ -381,15 +381,21 @@ const nextStepCases = [
   ["survey", { attendance: 50, evaluation: "Pendiente", feedbackSubmitted: false }, /Responde la encuesta/, /Ir a valoración/],
   ["waiting", { attendance: 50, evaluation: "Pendiente", feedbackSubmitted: true }, /No tienes ninguna tarea pendiente/, /Lo gestiona el instructor/],
   ["issued", { attendance: 100, evaluation: "Apto", hasDiploma: true }, /Diploma disponible/, /Descargar diploma \(PDF\)/],
-  ["future", { attendance: 0, evaluation: "Pendiente", feedbackSubmitted: false }, /Consulta el material/, /registrará la asistencia después/]
+  ["future", { attendance: 0, evaluation: "Pendiente", feedbackSubmitted: false }, /Consulta el material/, /registrará la asistencia después/],
+  ["external-id", { hasDocumentId: false, attendance: 100, evaluation: "Apto" }, /Falta registrar tu DNI o NIE/, /Contacta con la organización/],
+  ["member-id", { hasDocumentId: false, attendance: 100, evaluation: "Apto" }, /Falta registrar tu DNI o NIE/, /Solicitar cambio en mi ficha/],
+  ["attendance-unset", { attendance: 0, evaluation: "Apto" }, /No tienes ninguna tarea pendiente/, /aún no ha registrado la asistencia/],
+  ["attendance-zero", { attendance: 0, evaluation: "Apto" }, /No tienes ninguna tarea pendiente/, /Asistencia registrada: 0 %/]
 ];
 for (const [label, fixture, headline, evidence] of nextStepCases) {
   const html = vm.runInNewContext(`${source("renderLearnerProgressGuard")}\nrenderLearnerProgressGuard(course, "member");`, {
     course: { id: "course-qa", status: label === "future" ? "Inscripcion abierta" : "Cierre pendiente",
-      endDate: label === "future" ? "2027-01-30" : "2027-01-10", feedbackEnabled: true, feedbackRequiredForDiploma: true },
+      endDate: label === "future" ? "2027-01-30" : "2027-01-10", feedbackEnabled: true, feedbackRequiredForDiploma: true,
+      attendance: ["attendance-unset", "future"].includes(label) ? {} : { member: fixture.attendance } },
     getLearnerCourseJourney: () => ({ enrolled: true, waiting: false, hasDiploma: false,
       contentReady: true, feedbackSubmitted: true, hasDocumentId: true, ...fixture }),
-    getCourseFinalTestStatus: () => ({ exists: false }), getTodayDateInput: () => "2027-01-15", escapeHtml
+    getCourseFinalTestStatus: () => ({ exists: false }), getTodayDateInput: () => "2027-01-15",
+    getCurrentAssociate: () => label === "member-id" ? { id: "associate-qa" } : null, escapeHtml
   });
   assert.match(html, /Qué te toca ahora/);
   assert.match(html, headline);
@@ -398,5 +404,8 @@ for (const [label, fixture, headline, evidence] of nextStepCases) {
   if (label === "survey") assert.match(html, /Lo gestiona el instructor/);
   if (label === "issued") assert.match(html, /\/api\/diplomas\/course-qa\/member\.pdf/);
   if (label === "future") assert.doesNotMatch(html, /Ir a valoración/);
+  if (label === "external-id") assert.doesNotMatch(html, /data-view="join"|Solicitar cambio en mi ficha/);
+  if (label === "member-id") assert.match(html, /data-anchor="joinSectionProfileEditor"/);
+  if (label === "attendance-unset") assert.doesNotMatch(html, /Asistencia registrada/);
 }
 console.log("Learner next step and material accessibility checks passed.");

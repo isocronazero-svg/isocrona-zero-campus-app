@@ -15547,9 +15547,12 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
     primaryActionHtml = `<button class="primary-button" type="button" data-action="select-course" data-course-id="${escapeHtml(course.id)}">Ver inscripción</button>`;
   } else {
     if (journey.attendance < 75) {
-      instructorChecks.push(courseEnded
+      const attendanceRecorded = Object.hasOwn(course.attendance || {}, memberId) && course.attendance[memberId] != null;
+      instructorChecks.push(attendanceRecorded
         ? `Asistencia registrada: ${journey.attendance} %. El diploma requiere al menos un 75 %.`
-        : "El instructor registrará la asistencia después de la formación.");
+        : courseEnded
+          ? "El instructor aún no ha registrado la asistencia."
+          : "El instructor registrará la asistencia después de la formación.");
     }
     if (grade !== "apto") {
       instructorChecks.push(grade === "no apto"
@@ -15569,9 +15572,14 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
         '<button class="primary-button" type="button" data-action="set-learner-course-workspace-mode" data-mode="feedback">Ir a valoración</button>';
     } else if (!journey.hasDocumentId) {
       tone = "warning";
-      title = "Completa tu DNI o NIE";
-      detail = "Añádelo a tu perfil para que se pueda emitir el diploma.";
-      primaryActionHtml = '<button class="primary-button" type="button" data-action="nav" data-view="join">Ir a mi perfil</button>';
+      const hasEditableAssociateProfile = !previewOnly && Boolean(getCurrentAssociate());
+      title = "Falta registrar tu DNI o NIE";
+      detail = hasEditableAssociateProfile
+        ? "Solicita el cambio desde tu ficha de socio. Administración lo revisará antes de emitir el diploma."
+        : "Contacta con la organización del curso para saber cómo registrar este dato. No hace falta que te hagas socio.";
+      primaryActionHtml = hasEditableAssociateProfile
+        ? '<button class="primary-button" type="button" data-action="nav" data-view="join" data-anchor="joinSectionProfileEditor">Solicitar cambio en mi ficha</button>'
+        : "";
     } else if (courseEnded && instructorChecks.length) {
       title = "No tienes ninguna tarea pendiente";
       detail = "El diploma aún no está disponible. Este es el estado de la asistencia y la evaluación.";
