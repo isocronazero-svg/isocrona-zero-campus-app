@@ -1366,13 +1366,13 @@ document.addEventListener("click", async (event) => {
       campusSectionMode = "courses";
       coursesSectionMode = "workbench";
       courseWorkbenchMode = "students";
-      syncStatus = academicRoster?.teachingError ? "Alumnado actualizado. No se pudo cargar la documentación." : "Alumnado actualizado";
+      syncStatus = "Alumnado actualizado";
     } catch (error) {
-      if (identity === session) { syncStatus = error.message; showToast(syncStatus, "error"); }
+      if (identity === session) { syncStatus = error.message; showToast(syncStatus, "error", true); }
     } finally {
       if (identity === session) {
         academicBusy = false;
-        render();
+        renderAcademicWithDrafts(courseId);
         requestAnimationFrame(() => focusElementById("courseAcademicPanel"));
       }
     }
@@ -1392,7 +1392,11 @@ document.addEventListener("click", async (event) => {
       : action === "academic-absent" ? { attendance: 0 }
       : (action === "academic-pass" || action === "academic-all-pass") ? { evaluation: "Apto" }
       : action === "academic-fail" ? { evaluation: "No apto" }
-      : action === "academic-advanced" ? { attendance: card.querySelector("[data-academic-attendance]").value, evaluation: card.querySelector("[data-academic-evaluation]").value } : null;
+      : action === "academic-advanced" ? getAcademicAdvancedChanges(card) : null;
+    if (action === "academic-advanced" && !Object.keys(changes).length) {
+      showToast("No hay cambios que guardar.", "info", true);
+      return;
+    }
     await invokeCourseAcademicAction(courseId, memberId || "", changes);
     return;
   }
@@ -4294,29 +4298,25 @@ document.addEventListener("submit", async (event) => {
       return;
     }
 
-    const nextResponse = {
-      id: getCourseFeedbackResponse(course, memberId)?.id || `feedback-${Date.now()}`,
-      memberId,
-      submittedAt: new Date().toISOString(),
-      activityScore: Number(document.getElementById("courseFeedbackactivity")?.value || 5),
-      contentsScore: Number(document.getElementById("courseFeedbackcontents")?.value || 5),
-      organizationScore: Number(document.getElementById("courseFeedbackorganization")?.value || 5),
-      teacherClarityScore: Number(document.getElementById("courseFeedbackteacherClarity")?.value || 5),
-      teacherUsefulnessScore: Number(document.getElementById("courseFeedbackteacherUsefulness")?.value || 5),
-      teacherSupportScore: Number(document.getElementById("courseFeedbackteacherSupport")?.value || 5),
-      recommendationScore: Number(document.getElementById("courseFeedbackrecommendation")?.value || 5),
+    const useSaved = event.submitter?.value === "use-saved";
+    const nextResponse = useSaved ? { useSaved: true } : {
+      activityScore: Number(document.getElementById("courseFeedbackactivity")?.value),
+      contentsScore: Number(document.getElementById("courseFeedbackcontents")?.value),
+      organizationScore: Number(document.getElementById("courseFeedbackorganization")?.value),
+      teacherClarityScore: Number(document.getElementById("courseFeedbackteacherClarity")?.value),
+      teacherUsefulnessScore: Number(document.getElementById("courseFeedbackteacherUsefulness")?.value),
+      teacherSupportScore: Number(document.getElementById("courseFeedbackteacherSupport")?.value),
+      recommendationScore: Number(document.getElementById("courseFeedbackrecommendation")?.value),
       comment: document.getElementById("courseFeedbackComment")?.value.trim() || "",
       teacherComment: document.getElementById("courseFeedbackTeacherComment")?.value.trim() || ""
     };
-
-    course.feedbackResponses = [
-      ...(course.feedbackResponses || []).filter((response) => response.memberId !== memberId),
-      nextResponse
-    ];
-
-    addActivity("member", session.name, `Ha enviado la valoracion del curso ${course.title}`);
-    await persistAndRender("Valoracion enviada correctamente");
-    learnerCourseWorkspaceMode = "feedback";
+    await invokeJsonAction(
+      `/api/member/courses/${encodeURIComponent(course.id)}/feedback`,
+      nextResponse,
+      "Valoración enviada correctamente",
+      "POST",
+      event.target
+    );
     return;
   }
 
@@ -5519,15 +5519,9 @@ function mergeScopedMemberChangesIntoFullState(fullState, scopedState, memberId)
       nextContentProgress[memberId] = structuredClone(scopedCourse.contentProgress[memberId]);
     }
 
-    const nextFeedbackResponses = [
-      ...((course.feedbackResponses || []).filter((response) => response.memberId !== memberId)),
-      ...((scopedCourse.feedbackResponses || []).filter((response) => response.memberId === memberId))
-    ];
-
     return {
       ...course,
-      contentProgress: nextContentProgress,
-      feedbackResponses: nextFeedbackResponses
+      contentProgress: nextContentProgress
     };
   });
 
@@ -10999,6 +10993,44 @@ function canManageCourseAcademic(course) {
     (course.instructorAssociateIds || []).includes(session.associateId)));
 }
 
+function getAcademicAdvancedChanges(card) {
+  const attendance = card?.querySelector("[data-academic-attendance]");
+  const evaluation = card?.querySelector("[data-academic-evaluation]");
+  const changes = {};
+  if (attendance && (attendance.value === "" || Number(attendance.value) !== Number(attendance.defaultValue))) {
+    changes.attendance = attendance.value;
+  }
+  const originalEvaluation = evaluation && [...evaluation.options].find(option => option.defaultSelected)?.value;
+  if (evaluation && originalEvaluation !== undefined && evaluation.value !== originalEvaluation) {
+    changes.evaluation = evaluation.value;
+  }
+  return changes;
+}
+
+function renderAcademicWithDrafts(courseId, savedMemberId = "", savedChanges = {}) {
+  const getPanel = () => {
+    const panel = typeof document === "undefined" ? null : document.getElementById("courseAcademicPanel");
+    return panel?.dataset.courseId === courseId ? panel : null;
+  };
+  const drafts = new Map(Array.from(getPanel()?.querySelectorAll("[data-academic-student]") || [], row => [
+    row.dataset.academicStudent,
+    { open: Boolean(row.querySelector("details")?.open),
+      changes: Object.fromEntries(Object.entries(getAcademicAdvancedChanges(row)).filter(([field]) =>
+        row.dataset.academicStudent !== savedMemberId || !Object.hasOwn(savedChanges, field))) }
+  ]));
+  render();
+  for (const row of getPanel()?.querySelectorAll("[data-academic-student]") || []) {
+    const draft = drafts.get(row.dataset.academicStudent);
+    if (!draft) continue;
+    const details = row.querySelector("details");
+    if (details) details.open = draft.open;
+    for (const [field, value] of Object.entries(draft.changes)) {
+      const input = row.querySelector(`[data-academic-${field}]`);
+      if (input) input.value = value;
+    }
+  }
+}
+
 function applyAcademicRosterSnapshot(courseId, payload, identity, teaching) {
   const course = state.courses.find(item => item.id === courseId);
   academicRoster = { ...payload, accountId: identity.accountId, ...teaching };
@@ -11034,10 +11066,20 @@ async function loadCourseAcademicRoster(courseId) {
     if (!response.ok) throw new Error(teaching.error || "No se pudo cargar la documentación");
     return teaching;
   }).catch(() => null);
-  const [payload, teaching] = await Promise.all([rosterRequest, teachingRequest]);
+  const payload = await rosterRequest;
   if (session !== identity) return;
-  applyAcademicRosterSnapshot(courseId, payload, identity, { teaching, teachingError: teaching === null });
+  const teachingToken = {};
+  applyAcademicRosterSnapshot(courseId, payload, identity, { teachingToken, teachingLoading: true });
   academicNeedsRefresh.delete(courseId);
+
+  // The academic controls are ready now; refresh only the documentation panel when it arrives.
+  void teachingRequest.then(teaching => {
+    if (session !== identity || academicRoster?.course?.id !== courseId || academicRoster.teachingToken !== teachingToken) return;
+    Object.assign(academicRoster, { teaching, teachingLoading: false, teachingError: teaching === null });
+    const panel = document.getElementById("courseAcademicTeaching");
+    const course = state.courses.find(item => item.id === courseId);
+    if (panel?.dataset.courseId === courseId && course) panel.innerHTML = renderAcademicTeachingContents(course);
+  });
 }
 
 async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
@@ -11045,8 +11087,8 @@ async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
   if (!canManageCourseAcademic(course) || academicBusy) return false;
   if (academicNeedsRefresh.has(courseId)) {
     syncStatus = "Actualiza el alumnado antes de intentar guardar de nuevo.";
-    showToast(syncStatus, "error");
-    render();
+    showToast(syncStatus, "error", true);
+    renderAcademicWithDrafts(courseId);
     return false;
   }
   const identity = session;
@@ -11055,7 +11097,8 @@ async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
     ? Object.hasOwn(changes, "attendance") && Object.hasOwn(changes, "evaluation") ? "Guardando asistencia y evaluación…"
       : Object.hasOwn(changes, "attendance") ? "Guardando asistencia…" : "Guardando evaluación…"
     : "Validando cierre…";
-  render();
+  renderAcademicWithDrafts(courseId);
+  let confirmed = false;
   try {
     const url = "/api/courses/" + encodeURIComponent(courseId) +
       (memberId ? "/members/" + encodeURIComponent(memberId) : "") + (changes ? "/academic" : "/close") + "?view=roster";
@@ -11072,23 +11115,26 @@ async function invokeCourseAcademicAction(courseId, memberId, changes = null) {
     const sameRoster = academicRoster?.accountId === identity.accountId && academicRoster?.course?.id === courseId;
     applyAcademicRosterSnapshot(courseId, payload, identity, {
       teaching: sameRoster ? academicRoster.teaching : undefined,
-      teachingError: sameRoster && academicRoster.teachingError
+      teachingError: sameRoster && academicRoster.teachingError,
+      teachingToken: sameRoster ? academicRoster.teachingToken : undefined,
+      teachingLoading: sameRoster && academicRoster.teachingLoading
     });
+    confirmed = true;
     syncStatus = payload.message || "Seguimiento guardado";
-    showToast(syncStatus, payload.blocked?.length ? "info" : "success");
+    showToast(syncStatus, payload.blocked?.length ? "info" : "success", true);
     return true;
   } catch (error) {
     if (session === identity) {
       // The server might have committed before the connection failed. Never resend automatically.
       academicNeedsRefresh.add(courseId);
       syncStatus = `${error.message || "No se pudo confirmar el guardado"}. Actualiza el alumnado antes de reintentar.`;
-      showToast(syncStatus, "error");
+      showToast(syncStatus, "error", true);
     }
     return false;
   } finally {
     if (session === identity) {
       academicBusy = false;
-      render();
+      renderAcademicWithDrafts(courseId, confirmed ? memberId : "", changes || {});
     }
   }
 }
@@ -11107,7 +11153,7 @@ function renderOperations(course) {
   const waitingCount = loaded ? academicRoster.waitingCount : course.waitingCount ?? course.waitingIds?.length ?? 0;
   const id = escapeHtml(course.id);
   const blockedSave = academicBusy || academicNeedsRefresh.has(course.id);
-  return '<section class="academic-panel associate-anchor" id="courseAcademicPanel" aria-busy="' + academicBusy + '">' +
+  return '<section class="academic-panel associate-anchor" id="courseAcademicPanel" data-course-id="' + id + '" aria-busy="' + academicBusy + '">' +
     '<div class="module-head"><div><h3>Asistencia y certificación</h3><p>' + escapeHtml(course.title) + '</p></div>' +
     '<button class="ghost-button" type="button" data-action="open-course-academic" data-course-id="' + id + '" ' + (academicBusy ? 'disabled' : '') + '>Actualizar alumnado</button></div>' +
     (course.journeyTypeId ? '<button class="ghost-button" type="button" data-action="open-journey-history" data-course-id="' + id + '">Historial y asistentes de esta jornada</button>' : '') +
@@ -11130,15 +11176,21 @@ function renderOperations(course) {
         '<button class="mini-button" type="button" data-action="academic-fail"' + attrs + disabled + '>No apto</button></div>' +
         '<div class="chip-row"><button class="mini-button" type="button" data-action="academic-close"' + attrs + (blockedSave || student.blockers.length || student.diplomaReady ? ' disabled' : '') + '>Validar cierre</button></div>' +
         '<details><summary>Ajuste avanzado</summary><div class="academic-advanced">' +
-        '<label>Asistencia (%)<input data-academic-attendance type="number" min="0" max="100" step="0.5" value="' + Number(student.attendance) + '"></label>' +
-        '<label>Evaluación<select data-academic-evaluation>' + ["Pendiente","Apto","No apto"].map(value => '<option' + (value === student.evaluation ? ' selected' : '') + '>' + value + '</option>').join("") + '</select></label>' +
+        '<label>Asistencia (%)<input data-academic-attendance type="number" min="0" max="100" step="0.5" value="' + Number(student.attendance) + '"' + (academicBusy ? ' disabled' : '') + '></label>' +
+        '<label>Evaluación<select data-academic-evaluation' + (academicBusy ? ' disabled' : '') + '>' + ["Pendiente","Apto","No apto"].map(value => '<option' + (value === student.evaluation ? ' selected' : '') + '>' + value + '</option>').join("") + '</select></label>' +
         '<button class="mini-button" type="button" data-action="academic-advanced"' + attrs + disabled + '>Guardar ajuste</button></div></details></article>';
     }).join("") + '</div>' +
     (!students.length ? '<p class="empty-state">' + (loaded ? 'No hay inscritos confirmados.' : 'Actualiza el alumnado para consultar los inscritos.') + '</p>' : '') +
     '<p class="muted">Lista de espera: ' + Number(waitingCount) + '. Sin acciones académicas.</p>' +
     (!isAdminView() && course.journeyTypeId ? renderJourneyHistoryForCourse(course) : '') +
-    (loaded && academicRoster.teachingError ? '<p class="status-note warning">No se pudo cargar la documentación. Pulsa «Actualizar alumnado» para volver a intentarlo.</p>' : '') +
-    (loaded ? renderTeachingContent(course, academicRoster.teaching) : '') + '</section>';
+    (loaded ? '<div id="courseAcademicTeaching" data-course-id="' + id + '">' +
+      renderAcademicTeachingContents(course) + '</div>' : '') + '</section>';
+}
+
+function renderAcademicTeachingContents(course) {
+  if (academicRoster.teachingLoading) return '<p class="muted">Cargando documentación…</p>';
+  if (academicRoster.teachingError) return '<p class="status-note warning">No se pudo cargar la documentación. Pulsa «Actualizar alumnado» para volver a intentarlo.</p>';
+  return renderTeachingContent(course, academicRoster.teaching);
 }
 
 function renderTeachingContent(course, teaching) {
@@ -15429,7 +15481,7 @@ function renderMemberCourseWorkspace(course, options = {}) {
     ? learnerCourseWorkspaceMode
     : learnerModes[0].key;
   const learnerHeroText = journey.hasDiploma
-    ? "Curso cerrado. Tu documento final se descarga desde Mis diplomas."
+    ? "Tu diploma está disponible para descargar."
     : isPracticalCourse
       ? "Consulta la documentacion visible del practico y completa solo lo necesario para cerrarlo."
       : course.summary || "Curso listo para empezar.";
@@ -15554,7 +15606,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
   let primaryActionHtml = "";
 
   if (journey.hasDiploma) {
-    primaryActionHtml = `<button class="primary-button" data-action="set-campus-section-mode" data-mode="diplomas">Ir a Mis diplomas</button>`;
+    primaryActionHtml = `<a class="button-link" href="/api/diplomas/${encodeURIComponent(course.id)}/${encodeURIComponent(memberId)}.pdf">Descargar diploma (PDF)</a>`;
   } else if (!journey.enrolled && !journey.waiting) {
     primaryActionHtml = `<button class="primary-button" data-action="select-course" data-course-id="${course.id}">Ver inscripción</button>`;
   } else if (journey.waiting) {
@@ -15572,7 +15624,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
       <div>
         <strong>${
           journey.hasDiploma
-            ? "Curso cerrado"
+            ? "Diploma disponible"
             : journey.waiting
               ? "Tu plaza sigue en espera"
               : !journey.enrolled
@@ -15583,7 +15635,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
         }</strong>
         <p class="muted">${
           journey.hasDiploma
-            ? "Ya puedes descargar tu diploma desde Mis diplomas."
+            ? "Ya puedes descargar tu diploma aquí. También lo encontrarás en Mis diplomas."
             : warningText
               ? `No podras avanzar hasta completar esto: ${escapeHtml(warningText)}.`
               : "No hay bloqueos activos. Sigue con el curso."
@@ -19117,17 +19169,20 @@ function renderCourseFeedbackForm(course, memberId, options = {}) {
             .join("")}
           <label class="inline-field studio-full">
             Comentario sobre la actividad
-            <textarea id="courseFeedbackComment" ${disabledAttr} placeholder="Que te ha resultado mas util, que mejorarias, que te ha faltado...">${escapeHtml(response?.comment || "")}</textarea>
+            <textarea id="courseFeedbackComment" maxlength="4000" ${disabledAttr} placeholder="Que te ha resultado mas util, que mejorarias, que te ha faltado...">${escapeHtml(response?.comment || "")}</textarea>
           </label>
           <label class="inline-field studio-full">
             Comentario sobre el equipo docente
-            <textarea id="courseFeedbackTeacherComment" ${disabledAttr} placeholder="Valora claridad, acompanamiento, dinamica o propuestas de mejora.">${escapeHtml(response?.teacherComment || "")}</textarea>
+            <textarea id="courseFeedbackTeacherComment" maxlength="4000" ${disabledAttr} placeholder="Valora claridad, acompanamiento, dinamica o propuestas de mejora.">${escapeHtml(response?.teacherComment || "")}</textarea>
           </label>
         </div>
         ${
           previewOnly
             ? `<p class="muted">Vista previa de alumno: este formulario esta bloqueado porque estas viendo el aula desde administracion.</p>`
-            : `<div class="chip-row"><button class="primary-button" type="submit">${response ? "Actualizar valoracion" : "Enviar valoracion"}</button></div>`
+            : `<div class="chip-row"><button class="primary-button" type="submit">${response ? "Actualizar valoracion" : "Enviar valoracion"}</button>
+              ${response && course.feedbackRequiredForDiploma && !course.diplomaReady.includes(memberId)
+                ? '<button class="ghost-button" type="submit" value="use-saved">Comprobar diploma</button>' : ""}
+            </div>`
         }
       </form>
     </div>

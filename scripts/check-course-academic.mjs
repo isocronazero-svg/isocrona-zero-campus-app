@@ -65,7 +65,7 @@ assert.equal(classifyDiploma({ courseId: "qa", memberId: "pupil", subject: "Dipl
 assert.equal(classifyDiploma({ courseId: "qa", memberId: "pupil", subject: "Valoracion final pendiente - QA" }), false);
 assert.equal(classifyDiploma({ kind: "course_feedback_reminder", courseId: "qa", memberId: "pupil" }), false);
 const appSource = readFileSync(path.join(repoRoot, "public/app.js"), "utf8");
-const academicActionSource = appSource.slice(appSource.indexOf("function applyAcademicRosterSnapshot("), appSource.indexOf("function renderOperations("));
+const academicActionSource = appSource.slice(appSource.indexOf("function getAcademicAdvancedChanges("), appSource.indexOf("function renderOperations("));
 for (const fails of [false, true]) {
   let requests = 0;
   const academic = { attendance: { pupil: 75 }, evaluations: { pupil: "Apto" }, diplomaReady: [] };

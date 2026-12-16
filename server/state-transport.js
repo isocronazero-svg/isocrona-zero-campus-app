@@ -302,7 +302,8 @@ function createStateTransport(dependencies = {}) {
           attendance: ownAttendance,
           evaluations: ownEvaluations,
           contentProgress: ownProgress,
-          enrollmentSubmissions: ownEnrollmentSubmissions
+          enrollmentSubmissions: ownEnrollmentSubmissions,
+          feedbackResponses: (course.feedbackResponses || []).filter(response => response.memberId === memberId)
         };
       });
     const selectedCourseId = visibleCourses.some((course) => course.id === state.selectedCourseId)
@@ -459,29 +460,7 @@ function createStateTransport(dependencies = {}) {
         };
       }
 
-      const scopedFeedback = Array.isArray(scopedCourse.feedbackResponses)
-        ? scopedCourse.feedbackResponses.find((response) => response.memberId === memberId)
-        : null;
-      if (scopedFeedback) {
-        course.feedbackResponses = [
-          ...((course.feedbackResponses || []).filter((response) => response.memberId !== memberId)),
-          {
-            ...scopedFeedback,
-            id: scopedFeedback.id || `feedback-${Date.now()}`,
-            memberId,
-            submittedAt: scopedFeedback.submittedAt || new Date().toISOString(),
-            activityScore: Number(scopedFeedback.activityScore || 0),
-            contentsScore: Number(scopedFeedback.contentsScore || 0),
-            organizationScore: Number(scopedFeedback.organizationScore || 0),
-            teacherClarityScore: Number(scopedFeedback.teacherClarityScore || 0),
-            teacherUsefulnessScore: Number(scopedFeedback.teacherUsefulnessScore || 0),
-            teacherSupportScore: Number(scopedFeedback.teacherSupportScore || 0),
-            recommendationScore: Number(scopedFeedback.recommendationScore || 0),
-            comment: String(scopedFeedback.comment || "").trim(),
-            teacherComment: String(scopedFeedback.teacherComment || "").trim()
-          }
-        ];
-      }
+
     }
 
     return nextState;
