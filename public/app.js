@@ -15465,26 +15465,22 @@ function renderMemberCourseWorkspace(course, options = {}) {
   const previewOnly = options.previewOnly ?? isMemberPreviewSession();
   const focusMode = Boolean(options.focusMode);
   const journey = getLearnerCourseJourney(course, memberId);
-  const targetMember = findMember(memberId);
+  const targetMember = previewOnly ? findMember(memberId) : null;
   const isPracticalCourse = normalizeCourseClass(course.courseClass) === "practico";
   const hasPublishedModules = getLearnerCourseModules(course).length > 0;
-  const learnerModes = [{ key: hasPublishedModules ? "roadmap" : "resources", label: "Curso" }];
-  if (hasPublishedModules && getVisibleCourseResources(course, "member").length) {
-    learnerModes.push({ key: "resources", label: "Documentacion" });
-  }
-  if (course.feedbackEnabled) {
-    learnerModes.push({ key: "feedback", label: "Valoracion" });
-  }
+  const learnerModes = [
+    ...(hasPublishedModules ? [{ key: "roadmap", label: "Programa" }] : []),
+    { key: "resources", label: "Material" },
+    ...(course.feedbackEnabled ? [{ key: "feedback", label: "Encuesta" }] : [])
+  ];
   const activeLearnerMode = learnerModes.some((item) => item.key === learnerCourseWorkspaceMode)
     ? learnerCourseWorkspaceMode
     : learnerModes[0].key;
   const learnerHeroText = journey.hasDiploma
-    ? "Tu diploma está disponible para descargar."
-    : isPracticalCourse
-      ? "Consulta la documentacion visible del practico y completa solo lo necesario para cerrarlo."
-      : course.summary || "Curso listo para empezar.";
+    ? ""
+    : course.summary || "";
   const learnerEyebrow = previewOnly ? "Vista previa del alumno" : "Mi aula";
-  const showSectionTabs = learnerModes.length > 1;
+  const showSectionTabs = learnerModes.length > 0;
 
   return `
       <div class="panel-stack learner-aula-shell">
@@ -15493,15 +15489,15 @@ function renderMemberCourseWorkspace(course, options = {}) {
             <div>
               <p class="eyebrow">${learnerEyebrow}</p>
               <h4>${escapeHtml(course.title)}</h4>
-              <p class="muted">${escapeHtml(learnerHeroText)}</p>
+              ${learnerHeroText ? `<p class="muted">${escapeHtml(learnerHeroText)}</p>` : ""}
             </div>
             <div class="chip-row">
               <span class="small-chip">${escapeHtml(describeCourseType(course))}</span>
-              <span class="small-chip">${formatDate(course.startDate)} - ${formatDate(course.endDate)}</span>
+              <span class="small-chip">${formatDate(course.startDate)}${course.endDate && course.endDate !== course.startDate ? ` · ${formatDate(course.endDate)}` : ""}</span>
               ${targetMember ? `<span class="small-chip">${escapeHtml(targetMember.name)}</span>` : ""}
             </div>
         </div>
-        ${renderLearnerProgressGuard(course, memberId, { previewOnly })}
+        ${renderLearnerProgressGuard(course, memberId, { previewOnly, activeMode: activeLearnerMode, hasPublishedModules })}
         ${course.sharedTestPublished && course.sharedTestQuestionIds?.length
           ? `<p><a class="button-link" href="/course-test.html?courseId=${encodeURIComponent(course.id)}" target="_blank" rel="noopener">Hacer el test de práctica del curso</a></p>` : ""}
       </div>
@@ -15509,11 +15505,11 @@ function renderMemberCourseWorkspace(course, options = {}) {
       ${
         showSectionTabs
           ? `
-            <div class="chip-row learner-section-tabs">
+            <div class="chip-row learner-section-tabs learner-aula-tabs" role="group" aria-label="Secciones del aula">
               ${learnerModes
                 .map(
                   (mode) => `
-                    <button class="${activeLearnerMode === mode.key ? "primary-button" : "ghost-button"}" type="button" data-action="set-learner-course-workspace-mode" data-mode="${mode.key}">
+                    <button class="${activeLearnerMode === mode.key ? "primary-button" : "ghost-button"}" type="button" data-action="set-learner-course-workspace-mode" data-mode="${mode.key}" aria-pressed="${activeLearnerMode === mode.key}">
                       ${mode.label}
                     </button>
                   `
@@ -15555,21 +15551,11 @@ function renderMemberCourseWorkspace(course, options = {}) {
                   <div class="module-head">
                     <div>
                       <p class="eyebrow">${isPracticalCourse ? "Curso practico" : "Biblioteca del curso"}</p>
-                      <h4>${isPracticalCourse ? "Documentacion y material del practico" : "Recursos y materiales"}</h4>
-                      <p class="muted">${isPracticalCourse ? "Aqui solo veras la documentacion que debes revisar, descargar o consultar online antes y despues de la practica." : "Documentos, vídeos, enlaces y descargas útiles para seguir el curso."}</p>
+                      <h4>Material del curso</h4>
+                      <p class="muted">Consulta los documentos, vídeos y enlaces de esta formación.</p>
                     </div>
                   </div>
                   ${renderCourseResources(course, "member")}
-                  ${
-                    isPracticalCourse
-                      ? `
-                        <div class="timeline-item" style="margin-top: 16px;">
-                          <span class="eyebrow">Cierre del practico</span>
-                          <p class="muted">La asistencia y la evaluacion las registra el instructor. Si el curso exige valoracion final, la veras aqui cuando corresponda.</p>
-                        </div>
-                      `
-                      : ""
-                  }
                 </div>
               `
               : ""
@@ -15595,64 +15581,94 @@ function renderMemberCourseWorkspace(course, options = {}) {
 }
 
 function renderLearnerProgressGuard(course, memberId, options = {}) {
-  const previewOnly = Boolean(options.previewOnly);
+  const { previewOnly = false, activeMode = "", hasPublishedModules = false } = options;
   const journey = getLearnerCourseJourney(course, memberId);
-  const isPracticalCourse = normalizeCourseClass(course.courseClass) === "practico";
   const finalTestStatus = getCourseFinalTestStatus(course, memberId);
   const nextLabel = journey.nextStep?.block?.title || journey.nextStep?.lessonTitle || "";
-  const warningText = journey.pendingSteps[0] || "";
-  let primaryActionHtml = "";
+  const courseEnded = ["Cierre pendiente", "Cerrado"].includes(course.status) ||
+    Boolean(course.endDate && course.endDate < getTodayDateInput());
+  const needsSurvey = course.feedbackEnabled && course.feedbackRequiredForDiploma && !journey.feedbackSubmitted;
+  const grade = String(journey.evaluation || "Pendiente").trim().toLowerCase();
+  const instructorChecks = [];
+  let tone = "info";
+  let title = "Consulta el material del curso";
+  let detail = "Aquí tienes los documentos y recursos de esta formación.";
+  let primaryActionHtml = activeMode === "resources" ? "" :
+    '<button class="primary-button" type="button" data-action="set-learner-course-workspace-mode" data-mode="resources">Ver material</button>';
 
   if (journey.hasDiploma) {
+    tone = "success";
+    title = "Diploma disponible";
+    detail = "Descárgalo aquí o vuelve a encontrarlo en Mis diplomas.";
     primaryActionHtml = `<a class="button-link" href="/api/diplomas/${encodeURIComponent(course.id)}/${encodeURIComponent(memberId)}.pdf">Descargar diploma (PDF)</a>`;
-  } else if (!journey.enrolled && !journey.waiting) {
-    primaryActionHtml = `<button class="primary-button" data-action="select-course" data-course-id="${course.id}">Ver inscripción</button>`;
   } else if (journey.waiting) {
-    primaryActionHtml = `<button class="ghost-button" data-action="select-course" data-course-id="${course.id}">Ver mi solicitud</button>`;
-  } else if (course.feedbackEnabled && course.feedbackRequiredForDiploma && !journey.feedbackSubmitted) {
-    primaryActionHtml = `<button class="primary-button" data-action="set-learner-course-workspace-mode" data-mode="feedback">Ir a valoración</button>`;
-  } else if (isPracticalCourse) {
-    primaryActionHtml = `<button class="primary-button" data-action="set-learner-course-workspace-mode" data-mode="resources">Abrir documentación</button>`;
+    title = "Estás en lista de espera";
+    detail = "No tienes que inscribirte de nuevo. Consulta tu solicitud para ver si se confirma una plaza.";
+    primaryActionHtml = `<button class="ghost-button" type="button" data-action="select-course" data-course-id="${escapeHtml(course.id)}">Ver mi solicitud</button>`;
+  } else if (!journey.enrolled) {
+    title = "Aún no estás inscrito";
+    detail = "Consulta la ficha del curso para ver si puedes solicitar una plaza.";
+    primaryActionHtml = `<button class="primary-button" type="button" data-action="select-course" data-course-id="${escapeHtml(course.id)}">Ver inscripción</button>`;
   } else {
-    primaryActionHtml = `<button class="primary-button" data-action="set-learner-course-workspace-mode" data-mode="roadmap">Continuar curso</button>`;
+    if (journey.attendance < 75) {
+      const attendanceRecorded = Object.hasOwn(course.attendance || {}, memberId) && course.attendance[memberId] != null;
+      instructorChecks.push(attendanceRecorded
+        ? `Asistencia registrada: ${journey.attendance} %. El diploma requiere al menos un 75 %.`
+        : courseEnded
+          ? "El instructor aún no ha registrado la asistencia."
+          : "El instructor registrará la asistencia después de la formación.");
+    }
+    if (grade !== "apto") {
+      instructorChecks.push(grade === "no apto"
+        ? "La evaluación figura como «No apto». Si tienes dudas, consulta con el instructor."
+        : "El instructor debe registrar la evaluación.");
+    }
+
+    if (!journey.contentReady && hasPublishedModules) {
+      title = nextLabel ? "Continúa con " + nextLabel : "Completa el contenido pendiente";
+      detail = "Abre el programa del curso para seguir con tu formación.";
+      primaryActionHtml = activeMode === "roadmap" ? "" :
+        '<button class="primary-button" type="button" data-action="set-learner-course-workspace-mode" data-mode="roadmap">Continuar curso</button>';
+    } else if (needsSurvey && courseEnded) {
+      title = "Responde la encuesta";
+      detail = "La encuesta es uno de los requisitos para obtener el diploma.";
+      primaryActionHtml = activeMode === "feedback" ? "" :
+        '<button class="primary-button" type="button" data-action="set-learner-course-workspace-mode" data-mode="feedback">Ir a valoración</button>';
+    } else if (!journey.hasDocumentId) {
+      tone = "warning";
+      const hasEditableAssociateProfile = !previewOnly && Boolean(getCurrentAssociate());
+      title = "Falta registrar tu DNI o NIE";
+      detail = hasEditableAssociateProfile
+        ? "Solicita el cambio desde tu ficha de socio. Administración lo revisará antes de emitir el diploma."
+        : "Contacta con la organización del curso para saber cómo registrar este dato. No hace falta que te hagas socio.";
+      primaryActionHtml = hasEditableAssociateProfile
+        ? '<button class="primary-button" type="button" data-action="nav" data-view="join" data-anchor="joinSectionProfileEditor">Solicitar cambio en mi ficha</button>'
+        : "";
+    } else if (courseEnded && instructorChecks.length) {
+      title = "No tienes ninguna tarea pendiente";
+      detail = "El diploma aún no está disponible. Este es el estado de la asistencia y la evaluación.";
+    } else if (courseEnded) {
+      title = "Tu parte está completada";
+      detail = "El diploma aún no está disponible. Cuando se emita, podrás descargarlo aquí.";
+    }
   }
 
   return `
-    <div class="status-note ${journey.hasDiploma ? "success" : journey.pendingSteps.length ? "warning" : ""} learner-progress-guard">
+    <section class="status-note ${tone} learner-progress-guard learner-next-card" aria-label="Qué te toca ahora">
       <div>
-        <strong>${
-          journey.hasDiploma
-            ? "Diploma disponible"
-            : journey.waiting
-              ? "Tu plaza sigue en espera"
-              : !journey.enrolled
-                ? "Primero debes inscribirte"
-                : nextLabel
-                  ? `Ahora toca: ${escapeHtml(nextLabel)}`
-                  : "Curso al dia"
-        }</strong>
-        <p class="muted">${
-          journey.hasDiploma
-            ? "Ya puedes descargar tu diploma aquí. También lo encontrarás en Mis diplomas."
-            : warningText
-              ? `No podras avanzar hasta completar esto: ${escapeHtml(warningText)}.`
-              : "No hay bloqueos activos. Sigue con el curso."
-        }</p>
-        ${
-          finalTestStatus.exists && !journey.hasDiploma
-            ? `<p class="muted"><strong>Test final:</strong> ${escapeHtml(finalTestStatus.stateLabel)}. ${escapeHtml(finalTestStatus.detail)}</p>`
-            : ""
-        }
+        <p class="eyebrow learner-next-label">Qué te toca ahora</p>
+        <strong class="learner-next-title">${escapeHtml(title)}</strong>
+        <p class="muted learner-next-detail">${escapeHtml(detail)}</p>
       </div>
-      <div class="chip-row">
-        <span class="small-chip">Contenido ${journey.progress.blocksCompleted}/${journey.progress.blocksTotal}</span>
-        <span class="small-chip">Asistencia ${journey.attendance}%</span>
-        <span class="small-chip">Evaluacion ${escapeHtml(journey.evaluation)}</span>
-        ${finalTestStatus.exists ? `<span class="small-chip">Test final ${escapeHtml(finalTestStatus.stateLabel)}</span>` : ""}
-        ${previewOnly ? `<span class="small-chip">Vista previa</span>` : ""}
-      </div>
-      ${previewOnly ? "" : `<div class="chip-row learner-progress-guard-actions">${primaryActionHtml}</div>`}
-    </div>
+      ${!previewOnly && primaryActionHtml ? `<div class="learner-next-action">${primaryActionHtml}</div>` : ""}
+      ${instructorChecks.length ? `<div class="learner-next-instructor">
+        <strong>Lo gestiona el instructor</strong>
+        <ul>${instructorChecks.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
+      </div>` : ""}
+      ${finalTestStatus.exists && !journey.hasDiploma
+        ? `<p class="muted learner-next-test"><strong>Test final:</strong> ${escapeHtml(finalTestStatus.stateLabel)}. ${escapeHtml(finalTestStatus.detail)}</p>`
+        : ""}
+    </section>
   `;
 }
 
