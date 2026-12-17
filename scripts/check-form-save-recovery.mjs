@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { parseConfiguredFee } from "../public/assets/js/app/campus/coursePricing.js";
 import feePolicy from "../public/membership-fee-policy.js";
 import { createRequire } from "node:module";
 const EnrollmentTime = createRequire(import.meta.url)("../public/enrollment-time.js");
@@ -14,6 +15,7 @@ function between(start, end) {
   return source.slice(from, to);
 }
 const helpers = between("function setFormSaveStatus(", "function getAssociateDeletionImpactSummary(");
+const pricingReader = between("function readCourseEditorPricing(", "function renderCourseResourceEditor(");
 const jsonReader = between("async function readJsonResponse(", "async function loadStorageMeta(");
 const submit = between('document.addEventListener("submit", async (event) => {', "\nconst bootstrapReady = bootstrap();");
 
@@ -29,7 +31,8 @@ function fixture(id = "courseEditForm") {
     getAttribute: (key) => attributes.get(key) ?? null,
     setAttribute: (key, value) => attributes.set(key, value),
     removeAttribute: (key) => attributes.delete(key),
-    querySelector: () => form.status,
+    querySelector: (selector) => /^#(?:editCourse|course)(?:Non)?MemberEnrollmentFee$/.test(selector)
+      ? fields.get(selector.slice(1)) || null : form.status,
     append: (status) => { form.status = status; },
     reset() {
       form.resets++;
@@ -45,11 +48,15 @@ function fixture(id = "courseEditForm") {
   const title = field("title", "Titulo escrito sin guardar");
   const submitButton = field("submit", "", false, "submit");
   const originallyDisabled = field("readonly", "no cambiar", true);
+  field("courseMemberEnrollmentFee", "80");
+  field("courseNonMemberEnrollmentFee", "130");
+  field("editCourseMemberEnrollmentFee", "80");
+  field("editCourseNonMemberEnrollmentFee", "130");
   const requests = [];
   const toasts = [];
   const context = vm.createContext({
     effectiveMembershipFeeYear: feePolicy.effectiveMembershipFeeYear,
-    EnrollmentTime,
+    EnrollmentTime, parseConfiguredFee,
     console, Response, structuredClone,
     document: {
       getElementById: (name) => fields.get(name) || null,
@@ -103,7 +110,7 @@ function fixture(id = "courseEditForm") {
     syncAssociateSelectionTargets: () => {},
     showToast: (message, kind) => toasts.push({ message, kind })
   });
-  vm.runInContext(jsonReader + helpers + between("async function persistAdminSettingsAndRender(", "function mergeScopedMemberChangesIntoFullState(") + submit, context);
+  vm.runInContext(jsonReader + helpers + pricingReader + between("async function persistAdminSettingsAndRender(", "function mergeScopedMemberChangesIntoFullState(") + submit, context);
   return { context, form, field, title, submitButton, originallyDisabled, requests, toasts };
 }
 
@@ -273,6 +280,8 @@ for (const title of ["Accidentes de tráfico", "Rescate vertical", "RIT", "Incen
   assert.equal(course.diplomaTemplate, "Aprovechamiento");
   assert.equal(course.contentTemplate, "intensivo");
   assert.equal(course.hours, 6.5);
+  assert.equal(course.memberEnrollmentFee, 80);
+  assert.equal(course.nonMemberEnrollmentFee, 130);
   assert.equal(course.capacity, 16);
   assert.equal(course.coordinator, "");
   assert.equal(course.audience, "");

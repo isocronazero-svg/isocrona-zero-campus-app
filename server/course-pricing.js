@@ -70,6 +70,19 @@ function getApplicableCourseFeeForAccount(state, course, account = {}, member = 
 
 function coursePricingConfig(payload, previous = {}) {
   const source = payload?.course && typeof payload.course === "object" ? payload.course : payload || {};
+  const priceFields = ["enrollmentFee", "memberEnrollmentFee", "nonMemberEnrollmentFee"];
+  const sameConfiguredPrice = (key) => {
+    if (!hasOwn(source, key)) return true;
+    if (!hasOwn(previous, key)) return false;
+    const before = previous[key], after = source[key];
+    return before === after || (before != null && before !== "" && after != null && after !== "" &&
+      Number.isFinite(Number(before)) && Number(before) === Number(after));
+  };
+  if (previous.id && priceFields.every(sameConfiguredPrice)) {
+    // Metadata edits must not turn an absent/empty historical price into an explicitly free one.
+    return { enrollmentFee: previous.enrollmentFee,
+      ...Object.fromEntries(priceFields.slice(1).filter(key => hasOwn(previous, key)).map(key => [key, previous[key]])) };
+  }
   const sourceLegacy = hasOwn(source, "enrollmentFee")
     ? normalizeFee(source.enrollmentFee, previous.enrollmentFee)
     : getLegacyEnrollmentFee(previous);

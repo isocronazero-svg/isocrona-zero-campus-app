@@ -16,7 +16,6 @@ import { installBoardEnhancer } from "./admin/boardEnhancer.js";
 import { installMembershipFeeYearEnhancer } from "./admin/membershipFeeYearEnhancer.js";
 import { installAssociateFormSimplifier } from "./admin/associateFormSimplifier.js";
 import { installCourseFinanceEnhancer } from "./campus/courseFinanceEnhancer.js";
-import { installCoursePricingEnhancer } from "./campus/coursePricingEnhancer.js";
 import { installCourseReservationEnhancer } from "./campus/courseReservations.js";
 import { installDiplomaPreviewEnhancer } from "./campus/diplomaPreviewEnhancer.js";
 import { installCourseFormSimplifier } from "./course-form-simplify.js";
@@ -72,7 +71,6 @@ export function initializeApp() {
   ensureTestFocusStyles();
   // Install scoped V1.1/V1.2 enhancers before legacy app.js wraps fetch.
   installAdminContextEnhancer();
-  installCoursePricingEnhancer();
   installCourseFinanceEnhancer();
   installAuditEnhancer();
   installDiplomaPreviewEnhancer();

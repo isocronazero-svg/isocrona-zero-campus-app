@@ -4123,7 +4123,9 @@ function getPublicCampusCourses(state) {
         seatsAvailable: Math.max(capacity - enrolledCount, 0),
         accessScope: "public",
         audience: course.audience || "Abierto a todo el mundo",
-        enrollmentFee: Number(course.enrollmentFee || 0),
+        enrollmentFee: course.enrollmentFee,
+        memberEnrollmentFee: course.memberEnrollmentFee,
+        nonMemberEnrollmentFee: course.nonMemberEnrollmentFee,
         modality: course.modality || "Presencial",
         enrollmentOpensAt: String(course.enrollmentOpensAt || "").trim(),
         enrollmentClosesAt: String(course.enrollmentClosesAt || "").trim(),
@@ -9059,7 +9061,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         ok: true,
         message:
           (course.enrolledIds || []).includes(member.id)
-            ? hasPaymentProof || Number(payload.amount || course.enrollmentFee || 0) <= 0
+            ? hasPaymentProof || enrollmentAmount <= 0
               ? "Inscripcion confirmada"
               : "Solicitud registrada. Falta revisar o adjuntar el justificante de pago"
             : "No quedaban plazas y has quedado en lista de espera",
