@@ -4102,7 +4102,7 @@ function markMemberNotificationAsRead(state, notification, memberId) {
 
 function getPublicCampusCourses(state) {
   return (state.courses || [])
-    .filter((course) => isCoursePublicAccess(course))
+    .filter((course) => !require("./server/course-duplicate").isPrivateCourseDuplicate(course) && isCoursePublicAccess(course))
     .map((course) => {
       const enrolledCount = Array.isArray(course.enrolledIds) ? course.enrolledIds.length : 0;
       const waitingCount = Array.isArray(course.waitingIds) ? course.waitingIds.length : 0;
@@ -9140,6 +9140,25 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
 
       const payload = await readJsonBody(req, payloadLimitBytes.testAttempt);
       state = readState();
+      if (payload?.duplicateSourceId && !requireAdminAccount(req, res, state)) return;
+      if (payload?.duplicateSourceId) {
+        const original = (state.courses || []).find(item => item.id === payload.duplicateSourceId);
+        if (!original) return sendJson(res, 404, { ok: false, error: "Curso no encontrado" });
+        if (!/^[a-z0-9-]{16,80}$/i.test(payload.requestId || "")) {
+          return sendJson(res, 400, { ok: false, error: "No se pudo identificar la solicitud de duplicación" });
+        }
+        const id = "course-copy-" + createHash("sha256").update(JSON.stringify([account.id, original.id, payload.requestId])).digest("hex").slice(0, 40);
+        let draft = state.courses.find(item => item.id === id);
+        if (!draft) {
+          draft = require("./server/course-duplicate").buildCourseDuplicate(original, id);
+          state.courses.unshift(draft);
+          state.selectedCourseId = id;
+          state.activeView = "campus";
+          appendActivity(state, "admin", account.name, `Ha duplicado el curso ${original.title} en borrador`);
+          writeState(state);
+        }
+        return sendJson(res, 201, { ok: true, message: "Borrador creado. Revisa las fechas y los enlaces pegados en el texto antes de publicar. Vuelve a añadir los enlaces adjuntos y archivos omitidos.", course: { id } });
+      }
       const course = { ...normalizeCourseMutationPayload(payload, null), ...JourneyParticipation.classifyJourney(payload?.course || payload), ...courseInstructorConfig(state, payload), ...courseTestConfig(state, payload) };
       if ((state.courses || []).some((item) => item.id === course.id)) {
         return sendJson(res, 409, { ok: false, error: "Ya existe un curso con ese identificador" });
@@ -14213,6 +14232,7 @@ async function runAutomationEngine(state, options = {}) {
       const enrollmentOpensAtTimestamp = getCourseEnrollmentOpensAtTimestamp(course);
       if (
         course.status === "Planificacion" &&
+        !require("./server/course-duplicate").isPrivateCourseDuplicate(course) &&
         (
           enrollmentOpensAtTimestamp !== null
             ? enrollmentOpensAtTimestamp <= Date.now()

@@ -1729,6 +1729,37 @@ document.addEventListener("click", async (event) => {
     return;
   }
 
+  if (action === "duplicate-course" && isAdminSession() && isAdminView()) {
+    if (courseDuplicationPending) return;
+    if (!window.confirm("Se creará un borrador sin fechas ni datos de alumnos. Los enlaces adjuntos no se copian. Revisa los enlaces pegados en el texto antes de publicar. ¿Duplicar?")) return;
+    const requestKey = ["course-duplicate", session.accountId, courseId].join(":");
+    let requestId = courseDuplicationRequests.get(requestKey);
+    try { requestId ||= sessionStorage.getItem(requestKey); } catch {}
+    requestId ||= globalThis.crypto.randomUUID();
+    courseDuplicationRequests.set(requestKey, requestId);
+    try { sessionStorage.setItem(requestKey, requestId); } catch {}
+    courseDuplicationPending = true;
+    try {
+      const ok = await invokeJsonAction("/api/courses", {
+        duplicateSourceId: courseId,
+        requestId
+      }, "Curso duplicado en borrador");
+      if (ok) {
+        courseDuplicationRequests.delete(requestKey);
+        try { sessionStorage.removeItem(requestKey); } catch {}
+        campusSectionMode = "courses";
+        coursesSectionMode = "workbench";
+        courseWorkbenchMode = "ficha";
+        render();
+        requestAnimationFrame(() => focusCoursesWorkbench());
+      }
+    } finally {
+      courseDuplicationPending = false;
+      document.querySelectorAll('[data-action="duplicate-course"]').forEach(button => { button.disabled = false; });
+    }
+    return;
+  }
+
   if (action === "select-course") {
     state.selectedCourseId = courseId;
     state.activeView = "campus";
@@ -5693,6 +5724,9 @@ function setFormSaveStatus(form, message, warning = false) {
   status.className = warning ? "status-note warning" : "status-note";
   status.textContent = message;
 }
+
+const courseDuplicationRequests = new Map();
+let courseDuplicationPending = false;
 
 async function invokeJsonAction(url, payload, successMessage, method = "POST", form = null) {
   if (form?.dataset.saving === "true" || form?.dataset.saveConfirmed === "true") {
@@ -19325,6 +19359,7 @@ function renderCompactCourseCard(course, role = "member") {
         <p class="course-preview-access">${escapeHtml(accessLabel)}${isMember && !isEnrolled && !isWaiting && !hasDiploma && (canEnroll || enrollmentCall.scheduledMode) ? ` · ${escapeHtml(enrollmentCall.statusLabel)}` : ""}</p>
         <div class="compact-course-footer course-preview-actions">
           <button type="button" class="primary-button" data-action="${primaryAction}" data-course-id="${escapeHtml(course.id)}" ${hasDiploma ? 'data-mode="diplomas"' : isEnrolled ? 'data-mode="learner"' : isWaiting ? 'data-mode="status"' : ""}>${escapeHtml(primaryLabel)}</button>
+          ${!isMember && isAdminSession() && isAdminView() ? `<button type="button" class="ghost-button" data-action="duplicate-course" data-course-id="${escapeHtml(course.id)}" ${courseDuplicationPending ? 'disabled' : ''}>Duplicar curso</button>` : ""}
           ${canEnroll || hasDiploma || isWaiting ? `<button type="button" class="ghost-button" data-action="select-course" data-course-id="${escapeHtml(course.id)}">Ver detalles</button>` : ""}
         </div>
       </div>

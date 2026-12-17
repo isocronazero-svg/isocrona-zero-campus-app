@@ -336,15 +336,16 @@ for (const admin of [true, false]) {
   }
 }
 
-for (const scenario of ["available", "mine", "waiting", "history", "full", "scheduled", "closed", "preview", "paid", "admin"]) {
+for (const scenario of ["available", "mine", "waiting", "history", "full", "scheduled", "closed", "preview", "paid", "admin", "admin-busy"]) {
   const course = structuredClone(catalogueCourses.find(c => c.id === scenario) || catalogueCourses[0]);
   if (scenario === "paid") course.enrollmentFee = 25;
-  const member = scenario !== "admin";
+  const member = !["admin", "admin-busy"].includes(scenario);
   const ctx = {
     course, role: member ? "member" : "admin", state: { selectedMemberId: "member" }, escapeHtml,
     normalizeCourseClass: v => v, describeCourseType: () => "Práctico", formatDate: v => v,
     normalizeCourseAccessScope: () => "members", COURSE_ACCESS_SCOPE_LABELS: { members: "Solo socios" },
     getCourseEnrolledCount: c => c.enrolledIds.length,
+    isAdminSession: () => !member, isAdminView: () => !member, courseDuplicationPending: scenario === "admin-busy",
     isMemberPreviewSession: () => scenario === "preview",
     isCourseOpenForEnrollment: () => !["scheduled", "closed"].includes(scenario),
     getCourseEnrollmentCall: () => ({
@@ -354,6 +355,9 @@ for (const scenario of ["available", "mine", "waiting", "history", "full", "sche
   };
   const html = vm.runInNewContext(`${source("renderCompactCourseCard")}\nrenderCompactCourseCard(course, role);`, ctx);
   assert.equal((html.match(/class="primary-button"/g) || []).length, 1, "Exactly one primary action per card");
+  if (member) assert.doesNotMatch(html, /data-action="duplicate-course"/);
+  else assert.match(html, /data-action="duplicate-course"/);
+  if (scenario === "admin-busy") assert.match(html, /data-action="duplicate-course"[^>]+disabled/);
   if (scenario === "mine") assert.match(html, /data-action="open-course-workbench-tab"[^>]+data-mode="learner"/);
   if (scenario === "waiting") assert.match(html, /data-action="select-course"[^>]+data-mode="status"/);
   if (scenario === "history") assert.match(html, /data-action="set-campus-section-mode"[^>]+data-mode="diplomas"/);
