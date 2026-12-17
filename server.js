@@ -9157,7 +9157,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
           appendActivity(state, "admin", account.name, `Ha duplicado el curso ${original.title} en borrador`);
           writeState(state);
         }
-        return sendJson(res, 201, { ok: true, message: "Borrador creado. Revisa las fechas y vuelve a añadir los enlaces o archivos no copiados.", course: { id } });
+        return sendJson(res, 201, { ok: true, message: "Borrador creado. Revisa las fechas y los enlaces pegados en el texto antes de publicar. Vuelve a añadir los enlaces adjuntos y archivos omitidos.", course: { id } });
       }
       const course = { ...normalizeCourseMutationPayload(payload, null), ...JourneyParticipation.classifyJourney(payload?.course || payload), ...courseInstructorConfig(state, payload), ...courseTestConfig(state, payload) };
       if ((state.courses || []).some((item) => item.id === course.id)) {

@@ -75,6 +75,7 @@ async function createCampus({ teacher = false, applications = false, attachments
   if (duplicationFixture) {
     Object.assign(seed.courses[2], {
       type: "Rescate", accessScope: "public", attendance: { member: 100 }, evaluations: { member: "Apto" },
+      summary: "Programa: https://example.test/guia-en-texto",
       certificateContents: ["Contenido original"], diplomaReady: ["member"], mailsSent: ["member"],
       resources: [
         { id: "original-doc", label: "Guía interna", visibility: "interno",
@@ -1188,18 +1189,27 @@ for (const width of [360, 390]) {
       await duplicate.click();
       await expect(admin.locator("#syncStatus")).toContainText("No se pudo confirmar");
       await admin.unroute("**/api/courses");
-      admin.once("dialog", dialog => dialog.accept());
-      const posted = admin.waitForResponse(response => response.url().endsWith("/api/courses") && response.request().method() === "POST");
-      await duplicate.click();
-      const response = await posted;
-      expect(response.request().postDataJSON()).toEqual(body);
-      const { course: { id } } = await response.json();
-      await expect(admin.locator("#syncStatus")).toContainText("Borrador creado");
+      let response;
+      if (width === 390) {
+        // Fresh document in the same tab, without carrying JS globals across.
+        await admin.reload({ waitUntil: "domcontentloaded", timeout: 10000 });
+        const savedRequestId = await admin.evaluate(() => sessionStorage.getItem("course-duplicate:account-admin:history-qa"));
+        expect(savedRequestId).toBe(body.requestId);
+        response = await admin.request.post(campus.baseURL + "/api/courses", { data: { ...body, requestId: savedRequestId } });
+      } else {
+        admin.once("dialog", dialog => dialog.accept());
+        const posted = admin.waitForResponse(item => item.url().endsWith("/api/courses") && item.request().method() === "POST");
+        await duplicate.click();
+        response = await posted;
+        expect(response.request().postDataJSON()).toEqual(body);
+      }
+      const { course: { id }, message } = await response.json();
+      expect(message).toContain("Revisa las fechas y los enlaces pegados en el texto antes de publicar");
       const state = await (await admin.request.get(campus.baseURL + "/api/state")).json();
       const draft = state.courses.find(course => course.id === id);
       expect(state.courses.filter(course => course.id.startsWith("course-copy-"))).toHaveLength(1);
       expect(draft).toMatchObject({ status: "Planificacion", startDate: "", endDate: "", enrollmentClosesAt: "",
-        accessScope: "public", certificateContents: ["Contenido original"], enrolledIds: [], enrollmentSubmissions: [],
+        accessScope: "public", summary: "Programa: https://example.test/guia-en-texto", certificateContents: ["Contenido original"], enrolledIds: [], enrollmentSubmissions: [],
         attendance: {}, evaluations: {}, diplomaReady: [], mailsSent: [], feedbackResponses: [] });
       expect(draft.resources).toHaveLength(1);
       expect(draft.resources[0]).toMatchObject({ label: "Guía interna", visibility: "interno" });

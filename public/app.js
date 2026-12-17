@@ -1731,18 +1731,22 @@ document.addEventListener("click", async (event) => {
 
   if (action === "duplicate-course" && isAdminSession() && isAdminView()) {
     if (courseDuplicationPending) return;
-    if (!window.confirm("Se creará un borrador sin fechas ni datos de alumnos. Los enlaces no se copian: revísalos en el nuevo curso. ¿Duplicar?")) return;
-    if (!courseDuplicationRequests.has(courseId)) {
-      courseDuplicationRequests.set(courseId, globalThis.crypto.randomUUID());
-    }
+    if (!window.confirm("Se creará un borrador sin fechas ni datos de alumnos. Los enlaces adjuntos no se copian. Revisa los enlaces pegados en el texto antes de publicar. ¿Duplicar?")) return;
+    const requestKey = ["course-duplicate", session.accountId, courseId].join(":");
+    let requestId = courseDuplicationRequests.get(requestKey);
+    try { requestId ||= sessionStorage.getItem(requestKey); } catch {}
+    requestId ||= globalThis.crypto.randomUUID();
+    courseDuplicationRequests.set(requestKey, requestId);
+    try { sessionStorage.setItem(requestKey, requestId); } catch {}
     courseDuplicationPending = true;
     try {
       const ok = await invokeJsonAction("/api/courses", {
         duplicateSourceId: courseId,
-        requestId: courseDuplicationRequests.get(courseId)
+        requestId
       }, "Curso duplicado en borrador");
       if (ok) {
-        courseDuplicationRequests.delete(courseId);
+        courseDuplicationRequests.delete(requestKey);
+        try { sessionStorage.removeItem(requestKey); } catch {}
         campusSectionMode = "courses";
         coursesSectionMode = "workbench";
         courseWorkbenchMode = "ficha";
