@@ -13940,7 +13940,7 @@ function buildCourseAcademicRoster(state, course) {
     students: (state.members || []).filter(member => (course.enrolledIds || []).includes(member.id) && !waiting.has(member.id)).map(member => {
       const associate = (state.associates || []).find(item => item.id === member.associateId || item.linkedMemberId === member.id);
       return { id: member.id, name: member.name, associateNumber: associate?.associateNumber || null,
-        attendance: Number(course.attendance?.[member.id] || 0), evaluation: course.evaluations?.[member.id] || "Pendiente",
+        attendance: course.attendance?.[member.id] == null ? null : Number(course.attendance[member.id]), evaluation: course.evaluations?.[member.id] || "Pendiente",
         diplomaReady: (course.diplomaReady || []).includes(member.id), blockers: getCourseMemberDiplomaBlockers(state, course, member.id) };
     })
   };

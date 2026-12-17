@@ -1272,6 +1272,7 @@ for (const width of [360, 390, 1440]) {
       await panel.locator('[data-course-card-id="history-qa"]').getByRole("button", { name: "Entrar al aula" }).click();
       const card = panel.getByRole("region", { name: "Qué te toca ahora" });
       await expect(card).toContainText("Responde la encuesta");
+      await expect(card.locator(".learner-pending li")).toContainText(["Encuesta", "DNI o NIE", "Asistencia mínima"]);
       await expect(card).toContainText("Lo gestiona el instructor");
       if (externalAttendance == null) {
         await expect(card).toContainText("El instructor aún no ha registrado la asistencia");
@@ -1391,3 +1392,35 @@ for (const width of [360, 390]) {
     }
   });
 }
+
+test("instructor móvil distingue asistencia pendiente, ausencia y corrección tras recargar", async ({ browser }) => {
+  const campus = await createCampus({ teacher: true });
+  let page;
+  try {
+    page = await openAs(browser, campus, "member", { viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
+    const roster = page.locator('[data-action="open-course-academic"][data-course-id="public-qa"]');
+    await page.locator('#mainPanel button[data-action="open-member-campus-mode"][data-mode="courses"]').click();
+    await roster.click();
+    const row = page.locator('[data-academic-student="external"]');
+    const button = name => row.getByRole("button", { name, exact: true });
+    await expect(row).toContainText("Sin registrar · Pendiente");
+    await expect(button("No asistió")).toHaveAttribute("aria-pressed", "false");
+    for (const name of ["No apto", "No asistió", "Asistió"]) {
+      expect((await button(name).boundingBox()).height).toBeGreaterThanOrEqual(44);
+      await button(name).click();
+      await expect(button(name)).toHaveAttribute("aria-pressed", "true");
+      if (name === "No apto") await expect(row).toContainText("Sin registrar · No apto");
+      if (name === "No asistió") await expect(row).toContainText("0% · No apto");
+    }
+    await page.reload();
+    await roster.click();
+    await expect(row).toContainText("100% · No apto");
+    await expect(button("No asistió")).toHaveAttribute("aria-pressed", "false");
+    await expect(button("No apto")).toHaveAttribute("aria-pressed", "true");
+    await expect(button("Validar cierre")).toBeDisabled();
+    expect(await row.evaluate(node => node.getBoundingClientRect().right <= innerWidth + 1)).toBe(true);
+  } finally {
+    await page?.context().close();
+    await campus.close();
+  }
+});

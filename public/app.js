@@ -11049,7 +11049,7 @@ function getAcademicAdvancedChanges(card) {
   const attendance = card?.querySelector("[data-academic-attendance]");
   const evaluation = card?.querySelector("[data-academic-evaluation]");
   const changes = {};
-  if (attendance && (attendance.value === "" || Number(attendance.value) !== Number(attendance.defaultValue))) {
+  if (attendance && attendance.value !== attendance.defaultValue) {
     changes.attendance = attendance.value;
   }
   const originalEvaluation = evaluation && [...evaluation.options].find(option => option.defaultSelected)?.value;
@@ -11197,7 +11197,7 @@ function renderOperations(course) {
     ? (course.enrolledIds || []).filter(id => !(course.waitingIds || []).includes(id)).map(findMember).filter(Boolean).map(member => ({
       id: member.id, name: member.name,
       associateNumber: state.associates.find(a => a.id === member.associateId || a.linkedMemberId === member.id)?.associateNumber,
-      attendance: course.attendance?.[member.id] || 0, evaluation: course.evaluations?.[member.id] || "Pendiente",
+      attendance: course.attendance?.[member.id] ?? null, evaluation: course.evaluations?.[member.id] || "Pendiente",
       diplomaReady: (course.diplomaReady || []).includes(member.id), blockers: getMemberDiplomaBlockingLabels(course, member.id)
     })) : [];
   const waitingCount = loaded ? academicRoster.waitingCount : course.waitingCount ?? course.waitingIds?.length ?? 0;
@@ -11213,20 +11213,21 @@ function renderOperations(course) {
     '<button class="mini-button" type="button" data-action="academic-close-all" data-course-id="' + id + '" ' + (!students.length || blockedSave ? 'disabled' : '') + '>Cerrar aptos</button></div>' +
     '<div class="academic-students">' + students.map(student => {
       const attrs = ' data-course-id="' + id + '" data-member-id="' + escapeHtml(student.id) + '"';
+      const attendanceLabel = student.attendance == null ? "Sin registrar" : Number(student.attendance) + "%";
       const disabled = blockedSave ? " disabled" : "";
       return '<article class="academic-student" data-academic-student="' + escapeHtml(student.id) + '">' +
         '<h4>' + escapeHtml(student.name) + '</h4><p class="muted">Nº socio: ' + escapeHtml(student.associateNumber || "—") + '</p>' +
-        '<p>' + Number(student.attendance) + '% · ' + escapeHtml(student.evaluation) + '</p>' +
-        '<p>Diploma: ' + (student.diplomaReady ? 'Disponible' : student.blockers.length ? 'Pendiente: ' + escapeHtml(student.blockers.join(", ")) : 'Listo para cierre') + '</p>' +
-        '<div class="chip-row" role="group" aria-label="Asistencia"><span class="muted">Asistencia:</span>' +
-        '<button class="mini-button" type="button" data-action="academic-present"' + attrs + disabled + '>Asistió</button>' +
-        '<button class="mini-button" type="button" data-action="academic-absent"' + attrs + disabled + '>No asistió</button></div>' +
-        '<div class="chip-row" role="group" aria-label="Evaluación"><span class="muted">Evaluación:</span>' +
-        '<button class="mini-button" type="button" data-action="academic-pass"' + attrs + disabled + '>Apto</button>' +
-        '<button class="mini-button" type="button" data-action="academic-fail"' + attrs + disabled + '>No apto</button></div>' +
+        '<p class="academic-summary">' + attendanceLabel + ' · ' + escapeHtml(student.evaluation) + '</p>' +
+        '<p class="academic-diploma">Diploma: ' + (student.diplomaReady ? 'Disponible' : student.blockers.length ? 'Pendiente: ' + escapeHtml(student.blockers.join(", ")) : 'Listo para cierre') + '</p>' +
+        '<div class="academic-options" role="group" aria-label="Asistencia"><span class="muted">Asistencia:</span>' +
+        '<button class="mini-button" type="button" data-action="academic-present" aria-pressed="' + (student.attendance === 100) + '"' + attrs + disabled + '>Asistió</button>' +
+        '<button class="mini-button" type="button" data-action="academic-absent" aria-pressed="' + (student.attendance === 0) + '"' + attrs + disabled + '>No asistió</button></div>' +
+        '<div class="academic-options" role="group" aria-label="Evaluación"><span class="muted">Evaluación:</span>' +
+        '<button class="mini-button" type="button" data-action="academic-pass" aria-pressed="' + (student.evaluation === "Apto") + '"' + attrs + disabled + '>Apto</button>' +
+        '<button class="mini-button" type="button" data-action="academic-fail" aria-pressed="' + (student.evaluation === "No apto") + '"' + attrs + disabled + '>No apto</button></div>' +
         '<div class="chip-row"><button class="mini-button" type="button" data-action="academic-close"' + attrs + (blockedSave || student.blockers.length || student.diplomaReady ? ' disabled' : '') + '>Validar cierre</button></div>' +
         '<details><summary>Ajuste avanzado</summary><div class="academic-advanced">' +
-        '<label>Asistencia (%)<input data-academic-attendance type="number" min="0" max="100" step="0.5" value="' + Number(student.attendance) + '"' + (academicBusy ? ' disabled' : '') + '></label>' +
+        '<label>Asistencia (%)<input data-academic-attendance type="number" min="0" max="100" step="0.5" placeholder="Sin registrar" value="' + (student.attendance == null ? "" : Number(student.attendance)) + '"' + (academicBusy ? ' disabled' : '') + '></label>' +
         '<label>Evaluación<select data-academic-evaluation' + (academicBusy ? ' disabled' : '') + '>' + ["Pendiente","Apto","No apto"].map(value => '<option' + (value === student.evaluation ? ' selected' : '') + '>' + value + '</option>').join("") + '</select></label>' +
         '<button class="mini-button" type="button" data-action="academic-advanced"' + attrs + disabled + '>Guardar ajuste</button></div></details></article>';
     }).join("") + '</div>' +
@@ -15650,6 +15651,14 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
   const needsSurvey = course.feedbackEnabled && course.feedbackRequiredForDiploma && !journey.feedbackSubmitted;
   const grade = String(journey.evaluation || "Pendiente").trim().toLowerCase();
   const instructorChecks = [];
+  const pending = [];
+  if (journey.enrolled && !journey.waiting && !journey.hasDiploma) {
+    if (!journey.contentReady) pending.push("Contenido");
+    if (needsSurvey) pending.push("Encuesta");
+    if (!journey.hasDocumentId) pending.push("DNI o NIE");
+    if (journey.attendance < 75) pending.push("Asistencia mínima del 75 %");
+    if (grade !== "apto") pending.push("Evaluación apta");
+  }
   let tone = "info";
   let title = "Consulta el material del curso";
   let detail = "Aquí tienes los documentos y recursos de esta formación.";
@@ -15721,6 +15730,10 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
         <p class="muted learner-next-detail">${escapeHtml(detail)}</p>
       </div>
       ${!previewOnly && primaryActionHtml ? `<div class="learner-next-action">${primaryActionHtml}</div>` : ""}
+      ${pending.length > 1 ? `<div class="learner-pending">
+        <strong>Requisitos pendientes del diploma</strong>
+        <ul>${pending.map(label => `<li>${escapeHtml(label)}</li>`).join("")}</ul>
+      </div>` : ""}
       ${instructorChecks.length ? `<div class="learner-next-instructor">
         <strong>Lo gestiona el instructor</strong>
         <ul>${instructorChecks.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul>
