@@ -261,6 +261,7 @@ function createStateTransport(dependencies = {}) {
     const visibleCourses = quotaLimitedAccess
       ? []
       : (state.courses || []).filter((course) => {
+          if (require("./course-duplicate").isPrivateCourseDuplicate(course)) return false;
           if (!campusOnlyAccess) {
             return true;
           }

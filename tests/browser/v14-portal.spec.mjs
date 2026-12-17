@@ -18,7 +18,7 @@ function dayFromNow(days) {
   return new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 }
 
-async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false, reviewDiplomas = false, speedFixture = false, externalMissingDni = false, externalAttendance = 50 } = {}) {
+async function createCampus({ teacher = false, applications = false, attachments = false, adminPasswordChange = false, reviewDiplomas = false, speedFixture = false, duplicationFixture = false, externalMissingDni = false, externalAttendance = 50 } = {}) {
   const portProbe = createServer().listen(0, "127.0.0.1");
   await once(portProbe, "listening");
   const port = portProbe.address().port;
@@ -72,6 +72,18 @@ async function createCampus({ teacher = false, applications = false, attachments
       enrollmentSubmissions: [{ id: "history-enrollment", memberId: "member", status: "confirmed",
         amount: 0, paymentStatus: "not-required", participantType: "member" }] }
   ];
+  if (duplicationFixture) {
+    Object.assign(seed.courses[2], {
+      type: "Rescate", accessScope: "public", attendance: { member: 100 }, evaluations: { member: "Apto" },
+      certificateContents: ["Contenido original"], diplomaReady: ["member"], mailsSent: ["member"],
+      resources: [
+        { id: "original-doc", label: "Guía interna", visibility: "interno",
+          url: "/api/courses/history-qa/teaching/resources/original-doc",
+          attachment: { name: "original.txt", size: 2, contentBase64: "UUE=" } },
+        { id: "external-link", label: "Archivo ajeno", visibility: "alumnado", url: "https://example.test/privado" }
+      ]
+    });
+  }
   if (speedFixture) {
     seed.courses[2].attendance.member = 75;
     seed.courses[2].enrolledIds.push("external");
@@ -1145,6 +1157,72 @@ for (const width of [360, 390, 1440]) {
       });
     } finally {
       await page?.context().close();
+      await campus.close();
+    }
+  });
+}
+
+for (const width of [360, 390]) {
+  test(`duplicar curso desde el catálogo sin publicar ni copiar expedientes (${width}px)`, async ({ browser }) => {
+    const campus = await createCampus({ duplicationFixture: true });
+    const pages = [];
+    try {
+      const admin = await openAs(browser, campus, "admin", { viewport: { width, height: 900 }, isMobile: true, hasTouch: true });
+      pages.push(admin);
+      await admin.getByRole("button", { name: "Abrir menú principal" }).click();
+      await admin.locator("#nav").getByRole("button", {name: "Campus", exact: true}).click();
+      const card = admin.locator('[data-course-card-id="history-qa"]');
+      const duplicate = card.getByRole("button", { name: "Duplicar curso", exact: true });
+      await expect(duplicate).toBeVisible();
+      const box = await duplicate.boundingBox();
+      expect(box.x + box.width).toBeLessThanOrEqual(width);
+      let body;
+      await admin.route("**/api/courses", async route => {
+        if (route.request().method() !== "POST") return route.continue();
+        body = route.request().postDataJSON();
+        const response = await route.fetch();
+        expect(response.status()).toBe(201);
+        await route.abort("failed");
+      });
+      admin.once("dialog", dialog => dialog.accept());
+      await duplicate.click();
+      await expect(admin.locator("#syncStatus")).toContainText("No se pudo confirmar");
+      await admin.unroute("**/api/courses");
+      admin.once("dialog", dialog => dialog.accept());
+      const posted = admin.waitForResponse(response => response.url().endsWith("/api/courses") && response.request().method() === "POST");
+      await duplicate.click();
+      const response = await posted;
+      expect(response.request().postDataJSON()).toEqual(body);
+      const { course: { id } } = await response.json();
+      await expect(admin.locator("#syncStatus")).toContainText("Borrador creado");
+      const state = await (await admin.request.get(campus.baseURL + "/api/state")).json();
+      const draft = state.courses.find(course => course.id === id);
+      expect(state.courses.filter(course => course.id.startsWith("course-copy-"))).toHaveLength(1);
+      expect(draft).toMatchObject({ status: "Planificacion", startDate: "", endDate: "", enrollmentClosesAt: "",
+        accessScope: "public", certificateContents: ["Contenido original"], enrolledIds: [], enrollmentSubmissions: [],
+        attendance: {}, evaluations: {}, diplomaReady: [], mailsSent: [], feedbackResponses: [] });
+      expect(draft.resources).toHaveLength(1);
+      expect(draft.resources[0]).toMatchObject({ label: "Guía interna", visibility: "interno" });
+      expect(draft.resources[0].url).toContain(id);
+      expect(await (await admin.request.get(campus.baseURL + draft.resources[0].url)).text()).toBe("QA");
+      expect(state.courses.find(course => course.id === "history-qa")).toMatchObject({ attendance: { member: 100 }, diplomaReady: ["member"] });
+      const publicCourses = await (await admin.request.get(campus.baseURL + "/api/public-campus/courses")).text();
+      expect(publicCourses).not.toContain(id);
+
+      const member = await openAs(browser, campus, "member");
+      pages.push(member);
+      const copiedState = await (await member.request.get(campus.baseURL + "/api/state")).text();
+      expect(copiedState).not.toContain(id);
+      expect((await member.request.post(campus.baseURL + "/api/courses", { data: body })).ok()).toBe(false);
+      expect((await member.request.get(campus.baseURL + draft.resources[0].url)).ok()).toBe(false);
+      const teachingUrl = campus.baseURL + "/api/courses/" + id + "/teaching";
+      const { version } = await (await admin.request.get(teachingUrl)).json();
+      expect((await admin.request.patch(teachingUrl, { data: { action: "remove-resource", id: draft.resources[0].id, version } })).ok()).toBe(true);
+      expect((await admin.request.get(campus.baseURL + draft.resources[0].url)).status()).toBe(404);
+      expect(await (await admin.request.get(campus.baseURL + "/api/courses/history-qa/teaching/resources/original-doc")).text()).toBe("QA");
+
+    } finally {
+      await Promise.all(pages.map(page => page.context().close()));
       await campus.close();
     }
   });
