@@ -4123,7 +4123,9 @@ function getPublicCampusCourses(state) {
         seatsAvailable: Math.max(capacity - enrolledCount, 0),
         accessScope: "public",
         audience: course.audience || "Abierto a todo el mundo",
-        enrollmentFee: Number(course.enrollmentFee || 0),
+        enrollmentFee: course.enrollmentFee,
+        memberEnrollmentFee: course.memberEnrollmentFee,
+        nonMemberEnrollmentFee: course.nonMemberEnrollmentFee,
         modality: course.modality || "Presencial",
         enrollmentOpensAt: String(course.enrollmentOpensAt || "").trim(),
         enrollmentClosesAt: String(course.enrollmentClosesAt || "").trim(),
@@ -6600,9 +6602,20 @@ const server = http.createServer(async (req, res) => {
       }
       restoreTransportSanitizedSecrets(currentState, state);
       preserveIssuedDiplomasByCourse(currentState, state);
-      // Instructor identities are owned by the admin course API, not stale whole-state forms.
+      const currentCourses = new Map((latestQuestionState.courses || []).map(course => [course.id, course]));
+      const nextMemberIds = Array.isArray(state.members) ? new Set(state.members.map(member => member.id)) : null;
+      const removedMemberIds = new Set(nextMemberIds ? (latestQuestionState.members || [])
+        .filter(member => !nextMemberIds.has(member.id)).map(member => member.id) : []);
+      // Instructor identities and existing course grades are owned by their dedicated APIs.
       for (const course of state.courses || []) {
-        const current = (latestQuestionState.courses || []).find(c => c.id === course.id);
+        const current = currentCourses.get(course.id);
+        if (current && account.role === "admin") {
+          // A legacy full-state form can remove a member, but cannot overwrite grades for retained people.
+          for (const field of ["attendance", "evaluations"]) {
+            course[field] = Object.fromEntries(Object.entries(current[field] || {})
+              .filter(([memberId]) => !removedMemberIds.has(memberId)));
+          }
+        }
         course.instructorAssociateIds = current ? [...(current.instructorAssociateIds || [])] : [];
         if (current?.teachingRevision && course.teachingRevision !== current.teachingRevision) {
           for (const key of ["resources", "sharedTestQuestionIds", "sharedTestPublished", "teachingRevision"]) course[key] = structuredClone(current[key]);
@@ -9059,7 +9072,7 @@ const memberEnrollMatch = requestUrl.pathname.match(/^\/api\/member\/courses\/([
         ok: true,
         message:
           (course.enrolledIds || []).includes(member.id)
-            ? hasPaymentProof || Number(payload.amount || course.enrollmentFee || 0) <= 0
+            ? hasPaymentProof || enrollmentAmount <= 0
               ? "Inscripcion confirmada"
               : "Solicitud registrada. Falta revisar o adjuntar el justificante de pago"
             : "No quedaban plazas y has quedado en lista de espera",
@@ -13927,7 +13940,7 @@ function buildCourseAcademicRoster(state, course) {
     students: (state.members || []).filter(member => (course.enrolledIds || []).includes(member.id) && !waiting.has(member.id)).map(member => {
       const associate = (state.associates || []).find(item => item.id === member.associateId || item.linkedMemberId === member.id);
       return { id: member.id, name: member.name, associateNumber: associate?.associateNumber || null,
-        attendance: Number(course.attendance?.[member.id] || 0), evaluation: course.evaluations?.[member.id] || "Pendiente",
+        attendance: course.attendance?.[member.id] == null ? null : Number(course.attendance[member.id]), evaluation: course.evaluations?.[member.id] || "Pendiente",
         diplomaReady: (course.diplomaReady || []).includes(member.id), blockers: getCourseMemberDiplomaBlockers(state, course, member.id) };
     })
   };

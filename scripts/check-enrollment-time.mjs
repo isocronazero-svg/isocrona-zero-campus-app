@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { getConfiguredCourseFee, formatCourseFee } from '../public/assets/js/app/campus/coursePricing.js';
 const require = createRequire(import.meta.url);
 const time = require('../public/enrollment-time.js');
 const { formatDate } = await import('../public/assets/js/app/ui/formatters.js');
@@ -114,7 +115,7 @@ function appFunction(name) {
   assert.ok(from >= 0, name);
   return app.slice(from, app.indexOf('\nfunction ', from + 1));
 }
-const ui = vm.createContext({ EnrollmentTime: time, Date, state: { selectedMemberId: 'viewer' },
+const ui = vm.createContext({ getConfiguredCourseFee, formatCourseFee, EnrollmentTime: time, Date, state: { selectedMemberId: 'viewer' },
   getCourseSeatsLeft: () => 4, getCourseEnrolledCount: () => 0, getCourseWaitingCount: () => 0,
   normalizeCourseAccessScope: () => 'public', normalizeCourseClass: () => 'practico', COURSE_ACCESS_SCOPE_LABELS: { public: 'Abierto' },
   getCourseEnrollmentOpensAtLabel: () => 'Fecha futura', isMemberPreviewSession: () => false,

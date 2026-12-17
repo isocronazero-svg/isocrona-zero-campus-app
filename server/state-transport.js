@@ -1,4 +1,6 @@
 const { compactNotice, canAccessCampusNotice } = require("./notices");
+const { getApplicableCourseFee } = require("./course-pricing");
+const { participantTypeForMember } = require("./course-finance");
 
 function createStateTransport(dependencies = {}) {
   const {
@@ -258,6 +260,7 @@ function createStateTransport(dependencies = {}) {
             })
             .map((course) => course.id)
         );
+    const participantType = participantTypeForMember(state, scopedMember);
     const visibleCourses = quotaLimitedAccess
       ? []
       : (state.courses || []).filter((course) => {
@@ -293,6 +296,8 @@ function createStateTransport(dependencies = {}) {
 
         return {
           ...course,
+          // Computed for this session exactly as at POST /enroll; never merged into saved course data.
+          applicableEnrollmentFee: getApplicableCourseFee(course, participantType),
           resources: (course.resources || []).filter(resource => !["interno", "instructores"].includes(resource.visibility) ||
             require("./course-permissions").canManageAssignedCourse(account, course)).map(({ attachment, ...resource }) => resource),
           accessScope: normalizeCourseAccessScope(course.accessScope, course.audience),

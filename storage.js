@@ -957,7 +957,6 @@ function normalizeCourse(course) {
     contentStatus: course.contentStatus || "draft",
     certificateCity: course.certificateCity || "",
     certificateContents: Array.isArray(course.certificateContents) ? course.certificateContents : [],
-    enrollmentFee: Number(course.enrollmentFee || 0),
     enrollmentPaymentInstructions: course.enrollmentPaymentInstructions || "",
     enrollmentSubmissions: Array.isArray(course.enrollmentSubmissions)
       ? course.enrollmentSubmissions.map((submission, submissionIndex) => ({

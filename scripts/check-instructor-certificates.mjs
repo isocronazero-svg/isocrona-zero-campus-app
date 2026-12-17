@@ -9,6 +9,7 @@ import path from 'node:path';
 import net from 'node:net';
 import { request as httpRequest } from 'node:http';
 import vm from 'node:vm';
+import { parseConfiguredFee } from '../public/assets/js/app/campus/coursePricing.js';
 import { buildInstructorPickerModel, addInstructorSelection, removeInstructorSelection } from '../public/assets/js/app/campus/instructorPicker.js';
 const require = createRequire(import.meta.url);
 const EnrollmentTime = require('../public/enrollment-time');
@@ -542,6 +543,7 @@ try {
   // Execute the shipped editor branches, draft reader and persistence helper against the real API.
   const persistence = app.slice(app.indexOf('async function persistCourseEditorAndRender('),app.indexOf('async function persistAndRender('));
   const jsonAction = app.slice(app.indexOf('function setFormSaveStatus('),app.indexOf('function getAssociateDeletionImpactSummary('));
+  const pricingReader = app.slice(app.indexOf('function readCourseEditorPricing('),app.indexOf('function renderCourseResourceEditor('));
   const draftReader = app.slice(app.indexOf('function readCourseEditorDraft('),app.indexOf('function isAdminSession('));
   let sentRecord=null,actionIndex=0;
   for (const [action,selectedIds] of [
@@ -560,7 +562,7 @@ try {
     const previousModules=contextState.courses.find(c=>c.id===course.id).modules.length;
     const context=vm.createContext({
       state:contextState,action,actionTarget:{dataset:{}},session:{name:'QA'},syncStatus:'',
-      buildInstructorPickerModel, addInstructorSelection, removeInstructorSelection,
+      buildInstructorPickerModel, addInstructorSelection, removeInstructorSelection, parseConfiguredFee,
       isAdminSession:()=>true,getSelectedCourse:()=>context.state.courses.find(c=>c.id===course.id),
       document:{getElementById:id=>id==='courseEditForm' ? form :
         id==='editCourseInstructors' ? {dataset:{instructorIds:JSON.stringify(selectedIds)}} : null},
@@ -585,7 +587,7 @@ try {
     assert.ok(from>=0 && to>from,action);
     const bankFrom=app.indexOf('  if (action === "save-question-to-bank" && isAdminSession()) {');
     const bankTo=app.indexOf('\n  if (',bankFrom+1);
-    vm.runInContext(helpers+draftReader+jsonAction+persistence+`
+    vm.runInContext(helpers+pricingReader+draftReader+jsonAction+persistence+`
       globalThis.saveBankDraft = async () => { ${app.slice(bankFrom,bankTo)} };
       globalThis.runAction = async () => { ${app.slice(from,to)} };`,context);
     context.action='save-question-to-bank';
