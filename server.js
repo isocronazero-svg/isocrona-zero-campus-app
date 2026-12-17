@@ -6602,9 +6602,20 @@ const server = http.createServer(async (req, res) => {
       }
       restoreTransportSanitizedSecrets(currentState, state);
       preserveIssuedDiplomasByCourse(currentState, state);
-      // Instructor identities are owned by the admin course API, not stale whole-state forms.
+      const currentCourses = new Map((latestQuestionState.courses || []).map(course => [course.id, course]));
+      const nextMemberIds = Array.isArray(state.members) ? new Set(state.members.map(member => member.id)) : null;
+      const removedMemberIds = new Set(nextMemberIds ? (latestQuestionState.members || [])
+        .filter(member => !nextMemberIds.has(member.id)).map(member => member.id) : []);
+      // Instructor identities and existing course grades are owned by their dedicated APIs.
       for (const course of state.courses || []) {
-        const current = (latestQuestionState.courses || []).find(c => c.id === course.id);
+        const current = currentCourses.get(course.id);
+        if (current && account.role === "admin") {
+          // A legacy full-state form can remove a member, but cannot overwrite grades for retained people.
+          for (const field of ["attendance", "evaluations"]) {
+            course[field] = Object.fromEntries(Object.entries(current[field] || {})
+              .filter(([memberId]) => !removedMemberIds.has(memberId)));
+          }
+        }
         course.instructorAssociateIds = current ? [...(current.instructorAssociateIds || [])] : [];
         if (current?.teachingRevision && course.teachingRevision !== current.teachingRevision) {
           for (const key of ["resources", "sharedTestQuestionIds", "sharedTestPublished", "teachingRevision"]) course[key] = structuredClone(current[key]);
