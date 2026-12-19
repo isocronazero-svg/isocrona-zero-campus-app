@@ -163,7 +163,8 @@ assert.match(boardSource, /await blob\.slice\(0, 5\)\.arrayBuffer\(\)\);[\s\S]*?
 assert.match(boardSource, /Abrir archivo/);
 assert.match(boardSource, /El archivo no está disponible o no existe/);
 assert.match(boardSource, /Libro interno de ingresos validados/);
-assert.match(boardSource, /Unirme al canal de WhatsApp/);
+assert.match(boardSource, /Unirme al canal/);
+assert.match(boardSource, /whatsapp-invitation/);
 assert.match(feeYearSource, /Tu alta está activa desde ahora/);
 assert.match(feeYearSource, /incluidos por Isócrona Zero sin coste adicional/);
 assert.match(feeYearSource, /puedes participar con normalidad en las actividades para socios/);
@@ -198,6 +199,38 @@ assert.match(feeYearSource, /puedes participar con normalidad en las actividades
   assert.equal(handlers, 1, "No duplicar listeners en cada mutacion");
   vm.runInContext("latestState.memberNotifications = []; enhanceMemberProofNotices();", sandbox);
   assert.equal(nodes.size, 0, "El aviso resuelto deja de reclamar un justificante");
+}
+
+// V1.4: course notice recipients with a diploma must retain seen notices in history.
+{
+  const { canAccessCampusNotice } = require("../server/notices.js");
+  const memberId = "member-diploma-qa";
+  const state = {
+    members: [{ id: memberId, email: "qa@example.org" }],
+    associates: [],
+    courses: [{
+      id: "course-qa", enrolledIds: [], waitingIds: [], diplomaReady: [memberId]
+    }]
+  };
+  const notice = {
+    id: "notice-qa", audience: "course", courseId: "course-qa",
+    active: true, channels: { campus: true }
+  };
+  assert.equal(
+    canAccessCampusNotice(state, { role: "member", memberId }, notice),
+    true,
+    "A diploma recipient still belongs to the course-notice audience"
+  );
+  const appSource = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const start = appSource.indexOf("function renderMemberAlerts(memberId, options = {}) {");
+  const end = appSource.indexOf("function splitMemberName(", start);
+  assert.ok(start >= 0 && end > start, "Member alerts renderer must exist");
+  const alertRenderer = appSource.slice(start, end);
+  assert.match(
+    alertRenderer,
+    /seenManualNotices[\s\S]*?course\.diplomaReady \|\| \[\]/,
+    "Seen course notices must include users who only have diplomaReady access"
+  );
 }
 
 console.log("V1.1 junta: identidad admin, justificantes, cuotas, ingresos, bonificación octubre-diciembre y WhatsApp OK.");
