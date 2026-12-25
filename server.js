@@ -11846,6 +11846,31 @@ function listDiplomas(state) {
     });
 }
 
+// Reserva atómica del número para una entrega en curso: persiste solo el archivo
+// histórico de registros (no el resto del estado aún no confirmado). Otra petición
+// ya ve el número ocupado, pero no se exponen diplomaReady/estado académico antes
+// de que termine el envío.
+function reserveDiplomaRegistryInStorage(state) {
+  const archiveEntries = Object.entries(state.diplomaRegistryArchive || {});
+  const persisted = readStoredState();
+  const archive = persisted.diplomaRegistryArchive && typeof persisted.diplomaRegistryArchive === "object" &&
+    !Array.isArray(persisted.diplomaRegistryArchive) ? persisted.diplomaRegistryArchive : {};
+  let changed = false;
+  for (const [key, record] of archiveEntries) {
+    if (!record || typeof record !== "object" || !isDiplomaRegistryRecord(record) ||
+        typeof record.courseId !== "string" || typeof record.memberId !== "string") continue;
+    if (JSON.stringify(archive[key]) !== JSON.stringify(record)) {
+      archive[key] = structuredClone(record);
+      changed = true;
+    }
+  }
+  if (changed) {
+    persisted.diplomaRegistryArchive = archive;
+    writeStoredState(persisted);
+  }
+  return changed;
+}
+
 function findDiplomaByCode(state, code) {
   return listDiplomas(state).find((item) => item.code === code) || null;
 }
@@ -16150,15 +16175,16 @@ async function deliverEmailRecord(state, email, { allowDiplomaResend = false } =
             getCourseMemberDiplomaBlockers(state, course, email.memberId).length) {
           throw new Error("Entrega cancelada: el alumno ya no cumple los requisitos del diploma");
         }
-        // El registro se asigna después de la última fusión y se persiste en este
-        // mismo tick, antes de construir el adjunto y antes de ceder el event loop
-        // a la respuesta SMTP: otra emisión concurrente ya verá este número.
+        // El registro se asigna después de la última fusión y su reserva se persiste
+        // en este mismo tick, antes de construir el adjunto y antes de ceder el event
+        // loop a la respuesta SMTP: otra emisión concurrente ya verá este número.
+        // Solo se persiste el archivo de registros, no diplomaReady/estado académico.
         ensureDiplomaRegistry(state);
         // Generate the same issued PDF as the portal, after the final academic reconciliation.
         message.attachments = buildDiplomaEmailAttachments(state, email);
         // After this synchronous boundary it is an issued diploma, even if the SMTP acknowledgement is lost.
         email.diplomaCommittedAt = new Date().toISOString();
-        writeState(state);
+        reserveDiplomaRegistryInStorage(state);
       } : undefined
     };
     const result = await sendMail(smtp, message);

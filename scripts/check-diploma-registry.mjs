@@ -538,6 +538,7 @@ async function checkConcurrentIssuanceWithRetainedSmtp() {
 
     // A se emite por la ruta manual con autoRunOnSave + autoSendDiplomas: su envío SMTP queda retenido.
     const requestA = admin.post("/api/courses/course-701/members/member-701/diploma");
+    requestA.catch(() => {});
     let timeoutId;
     await Promise.race([
       smtp.dataReceived,
@@ -545,19 +546,24 @@ async function checkConcurrentIssuanceWithRetainedSmtp() {
     ]);
     clearTimeout(timeoutId);
 
-    // Antes de liberar la respuesta DATA, A ya debe haber persistido su número.
+    // Antes de liberar la respuesta DATA, A ya debe haber reservado su número en el archivo,
+    // sin exponer todavía diplomaReady/estado académico no confirmados.
     state = await readState(admin);
-    assert.deepEqual(courseOf(state, "course-701").diplomaRegistry["member-701"],
-      { code: "IZ-2026-701-701", registryNumber: "IZ-DIP-2026-0001" },
-      "A persiste su registro antes de esperar la respuesta SMTP");
+    assert.deepEqual(state.diplomaRegistryArchive["course-701::member-701"],
+      { courseId: "course-701", memberId: "member-701", code: "IZ-2026-701-701", registryNumber: "IZ-DIP-2026-0001" },
+      "A reserva su número en el archivo antes de esperar la respuesta SMTP");
+    assert.ok(!courseOf(state, "course-701").diplomaReady.includes("member-701"),
+      "La elegibilidad de A no se expone mientras el envío sigue pendiente");
 
     const feedback = await memberB.post("/api/member/courses/course-701/feedback", scores);
     assert.equal(feedback.status, 200);
     assert.equal(feedback.body?.diplomaReady, true);
     state = await readState(admin);
-    assert.equal(courseOf(state, "course-701").diplomaRegistry["member-701"].registryNumber, "IZ-DIP-2026-0001");
     assert.equal(courseOf(state, "course-701").diplomaRegistry["member-702"].registryNumber, "IZ-DIP-2026-0002",
       "B recibe el siguiente número mientras el envío de A sigue retenido");
+    assert.ok(!courseOf(state, "course-701").diplomaReady.includes("member-701"));
+    assert.equal(state.diplomaRegistryArchive["course-701::member-701"].registryNumber, "IZ-DIP-2026-0001");
+    assert.equal(state.diplomaRegistryArchive["course-701::member-702"].registryNumber, "IZ-DIP-2026-0002");
 
     smtp.releaseResponse();
     const responseA = await requestA;

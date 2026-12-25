@@ -51,9 +51,11 @@ Si un registro existe pero el alumno deja de estar en `diplomaReady`, el registr
 `listDiplomas()` es solo de lectura: no asigna números. La asignación ocurre al finalizar una escritura,
 después de fusionar el estado más reciente (`writeState` -> `ensureDiplomaRegistry`), o en la entrega
 de un diploma por correo justo después de reconciliar y antes de construir el adjunto y ceder el event
-loop (`beforeData` de `deliverEmailRecord`): allí se asigna, se persiste el estado en el mismo tick y
-después se envía. Así, mientras un envío SMTP está retenido esperando la respuesta `DATA`, otra
-emisión ya lee el número reservado y toma el siguiente; no se generan duplicados.
+loop (`beforeData` de `deliverEmailRecord`): allí se asigna y se persiste de forma atómica la reserva
+en `diplomaRegistryArchive` en el mismo tick (todavía sin persistir `diplomaReady` ni el estado
+académico), luego se construye el adjunto y se envía. El estado completo se confirma al volver de
+SMTP. Así, mientras un envío espera la respuesta `DATA`, otra emisión ya lee el número reservado y
+toma el siguiente; no se generan duplicados ni se expone elegibilidad no confirmada.
 
 ## Pruebas
 
