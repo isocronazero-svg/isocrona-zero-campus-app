@@ -11924,7 +11924,7 @@ function renderReports() {
           ${
             previewCode
               ? `
-                <p><strong>Registro demo:</strong> ${previewRegistry}</p>
+                <p><strong>Registro demo:</strong> ${escapeHtml(previewRegistry)}</p>
                 <div class="chip-row compact-chip-row">
                   <button class="ghost-button" type="button" data-action="prefill-report-validation" data-code="${escapeHtml(previewCode)}">Usar codigo demo ${escapeHtml(previewCode)}</button>
                   <a class="button-link" target="_blank" rel="noreferrer" href="/verify.html?code=${encodeURIComponent(previewCode)}">Abrir validacion publica</a>

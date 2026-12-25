@@ -911,6 +911,23 @@ function normalizeDiplomaRegistry(value) {
   );
 }
 
+function normalizeDiplomaRegistryArchive(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .map(([, item]) => {
+        const courseId = typeof item?.courseId === "string" ? item.courseId.trim() : "";
+        const memberId = typeof item?.memberId === "string" ? item.memberId.trim() : "";
+        const record = courseId && memberId ? normalizeDiplomaRegistry({ [memberId]: item })[memberId] : null;
+        if (!courseId || !memberId || !record) return null;
+        return [`${courseId}::${memberId}`, { courseId, memberId, ...record }];
+      })
+      .filter(Boolean)
+  );
+}
+
 function normalizeCourse(course) {
   const sessions = Array.isArray(course.sessions) ? course.sessions : [];
   const modules = Array.isArray(course.modules)
@@ -1107,6 +1124,7 @@ function normalizeState(state) {
     ...member
   }));
   nextState.courses = (state.courses || []).map((course) => normalizeCourse(course));
+  nextState.diplomaRegistryArchive = normalizeDiplomaRegistryArchive(state.diplomaRegistryArchive);
   nextState.emailOutbox = (state.emailOutbox || []).map((mail) => ({
     status: "queued",
     transport: "manual",

@@ -108,6 +108,7 @@ function capture(state) {
     campusLibraries: new Map((state.campusGroups || []).map(group => [group.id, { revision: Number(group.contentRevision || 0), group }])),
     courseCertificates: new Map((state.courses || []).map(course => [course.id, structuredClone(getCourseCertificateSettings(course))])),
     diplomaRegistries: new Map((state.courses || []).map(course => [course.id, structuredClone(course.diplomaRegistry || {})])),
+    diplomaRegistryArchive: structuredClone(state.diplomaRegistryArchive || {}),
     teachingCourses: new Map((state.courses || []).map(course => [course.id, structuredClone({
       resources: course.resources, sharedTestQuestionIds: course.sharedTestQuestionIds,
       sharedTestPublished: course.sharedTestPublished, teachingRevision: course.teachingRevision
@@ -247,6 +248,12 @@ function mergeConcurrentAccessChanges(state, baseline, current, instructorUpdate
     course.diplomaRegistry = {
       ...(course.diplomaRegistry || {}),
       ...structuredClone(latestRegistry)
+    };
+  }
+  if (baseline) {
+    state.diplomaRegistryArchive = {
+      ...(state.diplomaRegistryArchive || {}),
+      ...structuredClone(current.diplomaRegistryArchive || {})
     };
   }
   if (baseline && JSON.stringify(baseline.smtp) !== JSON.stringify(current.smtp)) {

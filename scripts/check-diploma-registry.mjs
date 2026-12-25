@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import net, { createServer } from "node:net";
+import vm from "node:vm";
+import { inflateRawSync } from "node:zlib";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -69,17 +71,22 @@ function makeCourse({ id, title, startDate, endDate, status = "Cerrado", feedbac
 }
 
 async function spawnCampus(campus) {
+  const env = {
+    ...process.env,
+    ...Object.fromEntries(Object.keys(process.env).filter((key) => key.startsWith("SMTP_")).map((key) => [key, ""])),
+    ...(nodeModulesPath ? { NODE_PATH: nodeModulesPath } : {}),
+    NODE_ENV: "test", TZ: "Europe/Madrid", HOST: "127.0.0.1", PORT: String(campus.port), IZ_BASE_URL: campus.baseUrl,
+    IZ_DATA_DIR: campus.dataDir, IZ_DEFAULT_STATE_PATH: campus.seedPath, IZ_QA_ISOLATED: "true",
+    IZ_EMAIL_ENABLED: "false", DATABASE_URL: "", AUTOMATION_INTERVAL_MS: "86400000",
+    IZ_RECOVERY_ADMIN_PASSWORD: "", IZ_BOOTSTRAP_ADMIN_PASSWORD: ""
+  };
+  for (const [key, value] of Object.entries(campus.envOverrides || {})) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
   const child = spawn(process.execPath, ["server-entry.js"], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      ...Object.fromEntries(Object.keys(process.env).filter((key) => key.startsWith("SMTP_")).map((key) => [key, ""])),
-      ...(nodeModulesPath ? { NODE_PATH: nodeModulesPath } : {}),
-      NODE_ENV: "test", TZ: "Europe/Madrid", HOST: "127.0.0.1", PORT: String(campus.port), IZ_BASE_URL: campus.baseUrl,
-      IZ_DATA_DIR: campus.dataDir, IZ_DEFAULT_STATE_PATH: campus.seedPath, IZ_QA_ISOLATED: "true",
-      IZ_EMAIL_ENABLED: "false", DATABASE_URL: "", AUTOMATION_INTERVAL_MS: "86400000",
-      IZ_RECOVERY_ADMIN_PASSWORD: "", IZ_BOOTSTRAP_ADMIN_PASSWORD: ""
-    },
+    env,
     stdio: ["ignore", "pipe", "pipe"]
   });
   campus.child = child;
@@ -105,14 +112,14 @@ async function stopCampus(campus) {
   });
 }
 
-async function createCampus(name, seed) {
+async function createCampus(name, seed, envOverrides = {}) {
   const tempRoot = mkdtempSync(path.join(os.tmpdir(), `iz-diploma-registry-${name}-`));
   const dataDir = path.join(tempRoot, "data");
   mkdirSync(dataDir, { recursive: true });
   const seedPath = path.join(tempRoot, "seed.json");
   writeFileSync(seedPath, JSON.stringify(seed));
   const port = await getAvailablePort();
-  const campus = { tempRoot, dataDir, seedPath, port, baseUrl: `http://127.0.0.1:${port}`, logs: [], child: null };
+  const campus = { tempRoot, dataDir, seedPath, port, baseUrl: `http://127.0.0.1:${port}`, logs: [], child: null, envOverrides };
   await spawnCampus(campus);
   return campus;
 }
@@ -198,6 +205,98 @@ function pdfRegistries(response) {
   return [...new Set(response.bytes.toString("latin1").match(/IZ-DIP-\d{4}-\d{4}/g) || [])];
 }
 
+function docxDocumentXml(response) {
+  const bytes = response.bytes;
+  let offset = 0;
+  while (offset + 30 <= bytes.length && bytes.readUInt32LE(offset) === 0x04034b50) {
+    const method = bytes.readUInt16LE(offset + 8);
+    const compressedSize = bytes.readUInt32LE(offset + 18);
+    const nameLength = bytes.readUInt16LE(offset + 26);
+    const extraLength = bytes.readUInt16LE(offset + 28);
+    const name = bytes.subarray(offset + 30, offset + 30 + nameLength).toString("utf8");
+    const start = offset + 30 + nameLength + extraLength;
+    if (name === "word/document.xml") {
+      const data = bytes.subarray(start, start + compressedSize);
+      return (method === 8 ? inflateRawSync(data) : data).toString("utf8");
+    }
+    offset = start + compressedSize;
+  }
+  throw new Error("word/document.xml no encontrado en el DOCX");
+}
+
+function assertClientUsesStoredRegistry(recordA) {
+  const appSource = readFileSync(path.join(repoRoot, "public", "app.js"), "utf8");
+  const source = (name) => {
+    const start = appSource.indexOf(`function ${name}(`);
+    const end = appSource.indexOf("\nfunction ", start + 1);
+    assert.ok(start >= 0 && end > start, `${name} debe existir en public/app.js`);
+    return appSource.slice(start, end);
+  };
+  const context = {};
+  vm.runInNewContext(
+    `${source("buildDiplomaCode")}\n${source("buildRegistryNumber")}\nresult = { buildDiplomaCode, buildRegistryNumber };`,
+    context
+  );
+  const { buildDiplomaCode, buildRegistryNumber } = context.result;
+  const course = {
+    id: "course-701", startDate: "2025-01-01", endDate: "2026-12-31",
+    diplomaReady: ["member-701"], diplomaRegistry: { "member-701": recordA }
+  };
+  assert.equal(buildRegistryNumber(course, { id: "member-701" }), recordA.registryNumber,
+    "El cliente muestra el número guardado, no el que saldría de ordenar o de la fecha");
+  assert.equal(buildDiplomaCode(course, { id: "member-701" }), recordA.code,
+    "El cliente usa el código guardado");
+  assert.equal(buildRegistryNumber(course, { id: "member-702" }), "",
+    "Sin registro emitido el cliente no inventa un número");
+  assert.match(appSource, /escapeHtml\(previewRegistry\)/, "previewRegistry debe escaparse en el HTML");
+}
+
+function createSmtpStub() {
+  let resolveData;
+  const dataReceived = new Promise((resolve) => { resolveData = resolve; });
+  let releaseResponse;
+  const holdResponse = new Promise((resolve) => { releaseResponse = resolve; });
+  const server = net.createServer((socket) => {
+    socket.setEncoding("utf8");
+    let buffer = "";
+    let inData = false;
+    socket.write("220 localhost ESMTP\r\n");
+    socket.on("data", (chunk) => {
+      buffer += chunk;
+      while (true) {
+        if (inData) {
+          const end = buffer.indexOf("\r\n.\r\n");
+          if (end === -1) break;
+          buffer = buffer.slice(end + 5);
+          inData = false;
+          resolveData();
+          holdResponse.then(() => {
+            if (!socket.destroyed) socket.write("250 2.0.0 OK queued\r\n");
+          });
+          continue;
+        }
+        const end = buffer.indexOf("\r\n");
+        if (end === -1) break;
+        const line = buffer.slice(0, end);
+        buffer = buffer.slice(end + 2);
+        if (/^EHLO/i.test(line)) socket.write("250-localhost\r\n250 8BITMIME\r\n");
+        else if (/^MAIL FROM/i.test(line)) socket.write("250 2.1.0 OK\r\n");
+        else if (/^RCPT TO/i.test(line)) socket.write("250 2.1.5 OK\r\n");
+        else if (/^DATA/i.test(line)) { socket.write("354 End data with <CR><LF>.<CR><LF>\r\n"); inData = true; }
+        else if (/^QUIT/i.test(line)) { socket.write("221 Bye\r\n"); socket.end(); }
+        else socket.write("250 OK\r\n");
+      }
+    });
+    socket.on("error", () => {});
+  });
+  return {
+    dataReceived,
+    releaseResponse: () => releaseResponse(),
+    listen: () => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port))),
+    close: () => new Promise((resolve) => { try { server.close(() => resolve()); } catch { resolve(); } })
+  };
+}
+
 function courseOf(state, id) {
   return state.courses.find((course) => course.id === id);
 }
@@ -239,6 +338,19 @@ async function checkFreshIssuanceIsStable() {
     const pdfABefore = await memberA.get("/api/diplomas/course-701/member-701.pdf");
     assertPdf(pdfABefore, "PDF de A antes de emitir B");
     assert.deepEqual(pdfRegistries(pdfABefore), [recordA.registryNumber]);
+    const docxABefore = await memberA.get("/api/diplomas/course-701/member-701.docx");
+    assert.equal(docxABefore.status, 200);
+    assert.match(docxABefore.contentType, /wordprocessingml\.document/);
+    const docxXmlABefore = docxDocumentXml(docxABefore);
+    assert.ok(docxXmlABefore.includes(recordA.registryNumber), "El DOCX de A contiene su número de registro");
+    const htmlABefore = await memberA.get("/api/diplomas/course-701/member-701");
+    assert.equal(htmlABefore.status, 200);
+    assert.match(htmlABefore.contentType, /^text\/html/);
+    assert.ok(htmlABefore.text.includes(recordA.registryNumber), "El HTML de A contiene su número de registro");
+    const verifyPdfABefore = await anonymous.get("/api/verify/pdf?code=" + encodeURIComponent(recordA.code));
+    assertPdf(verifyPdfABefore, "PDF público de verificación de A");
+    assert.deepEqual(pdfRegistries(verifyPdfABefore), [recordA.registryNumber]);
+    assertClientUsesStoredRegistry(recordA);
 
     // Emitir B después; su nombre se ordena antes que el de A, que es el caso que antes renumeraba.
     result = await memberB.post("/api/member/courses/course-701/feedback", scores);
@@ -247,6 +359,8 @@ async function checkFreshIssuanceIsStable() {
     state = await readState(admin);
     assert.deepEqual(courseOf(state, "course-701").diplomaRegistry["member-701"], recordA, "A conserva su registro");
     assert.deepEqual(courseOf(state, "course-701").diplomaRegistry["member-702"], recordB, "B recibe el siguiente número, no el primero");
+    assert.equal(state.diplomaRegistryArchive["course-701::member-701"].registryNumber, recordA.registryNumber);
+    assert.equal(state.diplomaRegistryArchive["course-701::member-702"].registryNumber, recordB.registryNumber);
     const csvAfterB = (await admin.get("/api/reports/diplomas.csv")).text;
     assert.deepEqual(csvRow(csvAfterB, users["member-701"].name), rowABefore, "La fila CSV de A no cambia al emitir B");
     assert.equal(csvRow(csvAfterB, users["member-702"].name).registro, recordB.registryNumber);
@@ -258,6 +372,17 @@ async function checkFreshIssuanceIsStable() {
     const pdfB = await memberB.get("/api/diplomas/course-701/member-702.pdf");
     assertPdf(pdfB, "PDF de B");
     assert.deepEqual(pdfRegistries(pdfB), [recordB.registryNumber]);
+    const docxAAfter = await memberA.get("/api/diplomas/course-701/member-701.docx");
+    assert.equal(docxAAfter.status, 200);
+    assert.equal(docxDocumentXml(docxAAfter), docxXmlABefore, "El DOCX de A no cambia al emitir B");
+    const htmlAAfter = await memberA.get("/api/diplomas/course-701/member-701");
+    assert.equal(htmlAAfter.status, 200);
+    assert.equal(htmlAAfter.text, htmlABefore.text, "El HTML de A no cambia al emitir B");
+    assert.ok(htmlAAfter.text.includes(recordA.registryNumber));
+    const verifyPdfAAfter = await anonymous.get("/api/verify/pdf?code=" + encodeURIComponent(recordA.code));
+    assertPdf(verifyPdfAAfter, "PDF público de verificación de A tras emitir B");
+    assert.deepEqual(pdfRegistries(verifyPdfAAfter), [recordA.registryNumber]);
+    assert.ok(verifyPdfAAfter.bytes.equals(verifyPdfABefore.bytes), "El PDF público de A no cambia");
 
     const verify = await anonymous.get("/api/verify?code=" + encodeURIComponent(recordA.code));
     assert.equal(verify.status, 200);
@@ -377,9 +502,159 @@ async function checkLegacyBackfillFreezesCurrentAssignment() {
   }
 }
 
+async function checkConcurrentIssuanceWithRetainedSmtp() {
+  const smtp = createSmtpStub();
+  const smtpPort = await smtp.listen();
+  let campus = null;
+  try {
+    const users = {
+      "member-701": { name: "Zeladora QA Alumna A" },
+      "member-702": { name: "Alumna B QA" },
+      "admin-reg": { role: "admin", name: "Administración Registro QA" }
+    };
+    const course = makeCourse({
+      id: "course-701", title: "Curso carrera de registro", startDate: "2026-03-02", endDate: "2026-03-03",
+      status: "Cierre pendiente", feedbackEnabled: true,
+      members: [["member-701", 100], ["member-702", 100]]
+    });
+    // A ya tiene valoración previa; B la enviará mientras el correo de A espera la respuesta DATA.
+    course.feedbackResponses = [{ id: "feedback-a", memberId: "member-701", submittedAt: "2026-01-01T09:00:00Z", ...scores }];
+    const seed = buildSeed(users, [course]);
+    Object.assign(seed.settings.automation, {
+      autoRunOnSave: true, autoGenerateDiplomas: true, autoSendDiplomas: true,
+      autoPromoteWaitlist: false, autoAdvanceCourseStatus: false
+    });
+    seed.settings.smtp = {
+      host: "127.0.0.1", port: smtpPort, secure: false, startTls: false, username: "", password: "",
+      fromEmail: "no-reply@example.test", fromName: "Isocrona Zero QA", testTo: ""
+    };
+    campus = await createCampus("race", seed, {
+      IZ_QA_ISOLATED: undefined, IZ_EMAIL_PROVIDER: "smtp", IZ_EMAIL_ENABLED: "true"
+    });
+    const admin = await login(campus.baseUrl, "admin-reg");
+    const memberB = await login(campus.baseUrl, "member-702");
+    let state = await readState(admin);
+    assert.deepEqual(courseOf(state, "course-701").diplomaRegistry, {});
+
+    // A se emite por la ruta manual con autoRunOnSave + autoSendDiplomas: su envío SMTP queda retenido.
+    const requestA = admin.post("/api/courses/course-701/members/member-701/diploma");
+    let timeoutId;
+    await Promise.race([
+      smtp.dataReceived,
+      new Promise((_, reject) => { timeoutId = setTimeout(() => reject(new Error("SMTP DATA no recibido en 10 s")), 10000); })
+    ]);
+    clearTimeout(timeoutId);
+
+    // Antes de liberar la respuesta DATA, A ya debe haber persistido su número.
+    state = await readState(admin);
+    assert.deepEqual(courseOf(state, "course-701").diplomaRegistry["member-701"],
+      { code: "IZ-2026-701-701", registryNumber: "IZ-DIP-2026-0001" },
+      "A persiste su registro antes de esperar la respuesta SMTP");
+
+    const feedback = await memberB.post("/api/member/courses/course-701/feedback", scores);
+    assert.equal(feedback.status, 200);
+    assert.equal(feedback.body?.diplomaReady, true);
+    state = await readState(admin);
+    assert.equal(courseOf(state, "course-701").diplomaRegistry["member-701"].registryNumber, "IZ-DIP-2026-0001");
+    assert.equal(courseOf(state, "course-701").diplomaRegistry["member-702"].registryNumber, "IZ-DIP-2026-0002",
+      "B recibe el siguiente número mientras el envío de A sigue retenido");
+
+    smtp.releaseResponse();
+    const responseA = await requestA;
+    assert.equal(responseA.status, 200);
+    state = await readState(admin);
+    const courseAfter = courseOf(state, "course-701");
+    assert.deepEqual(courseAfter.diplomaRegistry, {
+      "member-701": { code: "IZ-2026-701-701", registryNumber: "IZ-DIP-2026-0001" },
+      "member-702": { code: "IZ-2026-701-702", registryNumber: "IZ-DIP-2026-0002" }
+    });
+    const numbers = Object.values(courseAfter.diplomaRegistry).map((record) => record.registryNumber);
+    assert.equal(new Set(numbers).size, numbers.length, "Dos emisiones concurrentes no pueden repetir número");
+    const csv = (await admin.get("/api/reports/diplomas.csv")).text;
+    assert.equal(csvRow(csv, users["member-701"].name).registro, "IZ-DIP-2026-0001");
+    assert.equal(csvRow(csv, users["member-702"].name).registro, "IZ-DIP-2026-0002");
+    assert.equal(parseCsv(csv).length, 2);
+    assert.deepEqual(pdfRegistries(await login(campus.baseUrl, "member-701").then((client) =>
+      client.get("/api/diplomas/course-701/member-701.pdf"))), ["IZ-DIP-2026-0001"]);
+    assert.deepEqual(pdfRegistries(await memberB.get("/api/diplomas/course-701/member-702.pdf")), ["IZ-DIP-2026-0002"]);
+    assert.equal(state.diplomaRegistryArchive["course-701::member-701"].registryNumber, "IZ-DIP-2026-0001");
+    assert.equal(state.diplomaRegistryArchive["course-701::member-702"].registryNumber, "IZ-DIP-2026-0002");
+  } finally {
+    smtp.releaseResponse();
+    if (campus) await closeCampus(campus);
+    await smtp.close();
+  }
+}
+
+async function checkDeletedCourseKeepsNumberReserved() {
+  const users = {
+    "member-711": { name: "Alumna Curso Borrado QA" },
+    "member-712": { name: "Alumna Curso Nuevo QA" },
+    "admin-reg": { role: "admin", name: "Administración Registro QA" }
+  };
+  const courses = [
+    makeCourse({ id: "course-711", title: "Curso que se borra", startDate: "2026-04-01", endDate: "2026-04-02",
+      status: "Cierre pendiente", feedbackEnabled: true, members: [["member-711", 100]] }),
+    makeCourse({ id: "course-712", title: "Curso posterior", startDate: "2026-04-03", endDate: "2026-04-04",
+      status: "Cierre pendiente", feedbackEnabled: true, members: [["member-712", 100]] })
+  ];
+  const campus = await createCampus("delete", buildSeed(users, courses));
+  try {
+    let admin = await login(campus.baseUrl, "admin-reg");
+    const member = await login(campus.baseUrl, "member-711");
+    let result = await member.post("/api/member/courses/course-711/feedback", scores);
+    assert.equal(result.status, 200);
+    assert.equal(result.body?.diplomaReady, true);
+    let state = await readState(admin);
+    assert.deepEqual(courseOf(state, "course-711").diplomaRegistry["member-711"],
+      { code: "IZ-2026-711-711", registryNumber: "IZ-DIP-2026-0001" });
+    assert.equal(state.diplomaRegistryArchive["course-711::member-711"].registryNumber, "IZ-DIP-2026-0001");
+
+    // Borrar el curso mediante el guardado completo que usa la interfaz.
+    const snapshot = structuredClone(state);
+    snapshot.courses = snapshot.courses.filter((course) => course.id !== "course-711");
+    const deleted = await admin.post("/api/state", snapshot);
+    assert.equal(deleted.status, 200);
+    state = await readState(admin);
+    assert.equal(state.courses.some((course) => course.id === "course-711"), false);
+    assert.equal(state.diplomaRegistryArchive["course-711::member-711"].registryNumber, "IZ-DIP-2026-0001",
+      "La lápida del curso borrado permanece");
+
+    // Persistencia del archivo tras reiniciar.
+    await restartCampus(campus);
+    admin = await login(campus.baseUrl, "admin-reg");
+    state = await readState(admin);
+    assert.equal(state.diplomaRegistryArchive["course-711::member-711"].registryNumber, "IZ-DIP-2026-0001");
+
+    // Emitir en otro curso después del borrado: no se reutiliza 0001.
+    const nextMember = await login(campus.baseUrl, "member-712");
+    result = await nextMember.post("/api/member/courses/course-712/feedback", scores);
+    assert.equal(result.status, 200);
+    assert.equal(result.body?.diplomaReady, true);
+    state = await readState(admin);
+    assert.deepEqual(courseOf(state, "course-712").diplomaRegistry["member-712"],
+      { code: "IZ-2026-712-712", registryNumber: "IZ-DIP-2026-0002" },
+      "El número del curso borrado no se reutiliza; el nuevo alumno recibe el siguiente libre");
+    assert.equal(state.diplomaRegistryArchive["course-711::member-711"].registryNumber, "IZ-DIP-2026-0001");
+    assert.equal(state.diplomaRegistryArchive["course-712::member-712"].registryNumber, "IZ-DIP-2026-0002");
+    const csv = (await admin.get("/api/reports/diplomas.csv")).text;
+    const rows = parseCsv(csv);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].alumno, users["member-712"].name);
+    assert.equal(rows[0].registro, "IZ-DIP-2026-0002");
+    assert.deepEqual(pdfRegistries(await nextMember.get("/api/diplomas/course-712/member-712.pdf")), ["IZ-DIP-2026-0002"]);
+    const oldVerify = await createClient(campus.baseUrl).get("/api/verify?code=" + encodeURIComponent("IZ-2026-711-711"), { allowFailure: true });
+    assert.equal(oldVerify.status, 404, "El curso borrado ya no tiene diploma activo, pero su número queda reservado");
+  } finally {
+    await closeCampus(campus);
+  }
+}
+
 async function main() {
   await checkFreshIssuanceIsStable();
   await checkLegacyBackfillFreezesCurrentAssignment();
+  await checkConcurrentIssuanceWithRetainedSmtp();
+  await checkDeletedCourseKeepsNumberReserved();
   console.log("Diploma registry stability check passed.");
 }
 

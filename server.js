@@ -11685,44 +11685,97 @@ function isDiplomaRegistryRecord(record) {
   );
 }
 
+function diplomaRegistryArchiveKey(courseId, memberId) {
+  return `${courseId}::${memberId}`;
+}
+
 // Única fuente de verdad del registro: course.diplomaRegistry[memberId] = { code, registryNumber }.
 // Al migrar desde el modelo por índice se conserva exactamente la asignación vigente; a partir
 // de ahí cada emisión nueva toma el siguiente número libre y nunca se recalcula el de otra.
+// diplomaRegistryArchive conserva además los registros de cursos borrados para no reutilizar números.
 function ensureDiplomaRegistry(state) {
   if (!state || typeof state !== "object" || !Array.isArray(state.courses)) {
     return false;
   }
+  let changed = false;
+  if (!state.diplomaRegistryArchive || typeof state.diplomaRegistryArchive !== "object" || Array.isArray(state.diplomaRegistryArchive)) {
+    state.diplomaRegistryArchive = {};
+    changed = true;
+  }
+  const archive = state.diplomaRegistryArchive;
   const membersById = new Map((state.members || []).map((member) => [member.id, member]));
   const registeredKeys = new Set();
   const usedNumbers = new Set();
   let maxSequence = 0;
+  function noteRegistryNumber(value) {
+    const number = String(value || "").trim();
+    if (!number) return;
+    usedNumbers.add(number);
+    const suffix = /(\d+)$/.exec(number);
+    if (suffix) maxSequence = Math.max(maxSequence, Number(suffix[1]));
+  }
+  // El archivo histórico manda: incluye cursos ya borrados y registros congelados.
+  for (const item of Object.values(archive)) {
+    if (!item || typeof item !== "object" || !isDiplomaRegistryRecord(item) ||
+        typeof item.courseId !== "string" || typeof item.memberId !== "string") continue;
+    registeredKeys.add(diplomaRegistryArchiveKey(item.courseId, item.memberId));
+    noteRegistryNumber(item.registryNumber);
+  }
   for (const course of state.courses) {
     if (!course || typeof course !== "object") continue;
     if (!course.diplomaRegistry || typeof course.diplomaRegistry !== "object" || Array.isArray(course.diplomaRegistry)) {
       course.diplomaRegistry = {};
+      changed = true;
     }
     for (const [memberId, record] of Object.entries(course.diplomaRegistry)) {
       if (!isDiplomaRegistryRecord(record)) continue;
-      registeredKeys.add(`${course.id}::${memberId}`);
-      usedNumbers.add(record.registryNumber.trim());
-      const suffix = /(\d+)$/.exec(record.registryNumber.trim());
-      if (suffix) maxSequence = Math.max(maxSequence, Number(suffix[1]));
+      const key = diplomaRegistryArchiveKey(course.id, memberId);
+      const archived = archive[key];
+      if (isDiplomaRegistryRecord(archived)) {
+        if (archived.code !== record.code || archived.registryNumber !== record.registryNumber) {
+          course.diplomaRegistry[memberId] = { code: archived.code, registryNumber: archived.registryNumber };
+          changed = true;
+        }
+        registeredKeys.add(key);
+      } else {
+        archive[key] = {
+          courseId: String(course.id), memberId,
+          code: record.code, registryNumber: record.registryNumber
+        };
+        registeredKeys.add(key);
+        noteRegistryNumber(record.registryNumber);
+        changed = true;
+      }
     }
   }
 
   const pending = [];
+  const pendingKeys = new Set();
   for (const course of state.courses) {
     if (!course || typeof course !== "object") continue;
     for (const memberId of course.diplomaReady || []) {
-      const key = `${course.id}::${String(memberId)}`;
+      const key = diplomaRegistryArchiveKey(course.id, String(memberId));
+      if (pendingKeys.has(key)) continue;
+      const archived = archive[key];
+      if (isDiplomaRegistryRecord(archived)) {
+        const currentRecord = course.diplomaRegistry[String(memberId)];
+        if (!isDiplomaRegistryRecord(currentRecord) ||
+            currentRecord.code !== archived.code || currentRecord.registryNumber !== archived.registryNumber) {
+          course.diplomaRegistry[String(memberId)] = { code: archived.code, registryNumber: archived.registryNumber };
+          changed = true;
+        }
+        registeredKeys.add(key);
+        continue;
+      }
       if (registeredKeys.has(key)) continue;
       const member = membersById.get(memberId);
       if (!member) continue;
       pending.push({ course, member, memberId: String(memberId), key });
+      pendingKeys.add(key);
     }
   }
   if (!pending.length) {
-    return false;
+    return changed;
   }
 
   // Mismo orden que tenía listDiplomas() antes de persistir el registro.
@@ -11751,13 +11804,17 @@ function ensureDiplomaRegistry(state) {
       code: buildDiplomaCode(item.course, item.member),
       registryNumber
     };
+    archive[item.key] = {
+      courseId: String(item.course.id), memberId: item.memberId,
+      code: item.course.diplomaRegistry[item.memberId].code, registryNumber
+    };
     registeredKeys.add(item.key);
+    changed = true;
   }
-  return true;
+  return changed;
 }
 
 function listDiplomas(state) {
-  ensureDiplomaRegistry(state);
   return (state.courses || [])
     .flatMap((course) =>
       (course.diplomaReady || [])
@@ -14876,6 +14933,9 @@ function preserveIssuedDiplomasByCourse(currentState, nextState) {
   if (!Array.isArray(nextState?.courses)) {
     return;
   }
+  // El archivo histórico de registros es propiedad del servidor: un payload completo
+  // desfasado no puede borrar lápidas de cursos eliminados ni falsear sus números.
+  nextState.diplomaRegistryArchive = structuredClone(currentState?.diplomaRegistryArchive || {});
 
   nextState.courses.forEach((course) => {
     const courseId = String(course?.id || "").trim();
@@ -16090,10 +16150,15 @@ async function deliverEmailRecord(state, email, { allowDiplomaResend = false } =
             getCourseMemberDiplomaBlockers(state, course, email.memberId).length) {
           throw new Error("Entrega cancelada: el alumno ya no cumple los requisitos del diploma");
         }
+        // El registro se asigna después de la última fusión y se persiste en este
+        // mismo tick, antes de construir el adjunto y antes de ceder el event loop
+        // a la respuesta SMTP: otra emisión concurrente ya verá este número.
+        ensureDiplomaRegistry(state);
         // Generate the same issued PDF as the portal, after the final academic reconciliation.
         message.attachments = buildDiplomaEmailAttachments(state, email);
         // After this synchronous boundary it is an issued diploma, even if the SMTP acknowledgement is lost.
         email.diplomaCommittedAt = new Date().toISOString();
+        writeState(state);
       } : undefined
     };
     const result = await sendMail(smtp, message);
