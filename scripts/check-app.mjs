@@ -104,6 +104,7 @@ const extraCheckScripts = [
   "scripts/check-payload-limits.mjs",
   "scripts/check-public-verify-xss.mjs",
   "scripts/check-issued-diplomas.mjs",
+  "scripts/check-diploma-registry.mjs",
   "scripts/check-railway-ivaspe-workflow.mjs",
   "scripts/check-live-tests.mjs",
   "scripts/check-member-notifications.mjs",

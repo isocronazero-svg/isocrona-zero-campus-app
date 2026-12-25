@@ -280,6 +280,7 @@ function createStateTransport(dependencies = {}) {
         const isEnrolled = (course.enrolledIds || []).includes(memberId);
         const isWaiting = (course.waitingIds || []).includes(memberId);
         const hasDiploma = (course.diplomaReady || []).includes(memberId);
+        const ownDiplomaRegistry = memberId ? course.diplomaRegistry?.[memberId] : null;
         const mailSent = (course.mailsSent || []).includes(memberId);
         // Preserve the difference between no attendance recorded and an explicit 0%.
         const ownAttendance = memberId && course.attendance?.[memberId] != null &&
@@ -308,6 +309,7 @@ function createStateTransport(dependencies = {}) {
           enrolledIds: isEnrolled ? [memberId] : [],
           waitingIds: isWaiting ? [memberId] : [],
           diplomaReady: hasDiploma ? [memberId] : [],
+          diplomaRegistry: ownDiplomaRegistry ? { [memberId]: structuredClone(ownDiplomaRegistry) } : {},
           mailsSent: mailSent ? [memberId] : [],
           attendance: ownAttendance,
           evaluations: ownEvaluations,
