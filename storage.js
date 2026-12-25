@@ -894,6 +894,23 @@ function buildModulesFromSessions(sessions) {
   );
 }
 
+function normalizeDiplomaRegistry(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(value)
+      .map(([memberId, record]) => [
+        String(memberId || "").trim(),
+        {
+          code: typeof record?.code === "string" ? record.code.trim() : "",
+          registryNumber: typeof record?.registryNumber === "string" ? record.registryNumber.trim() : ""
+        }
+      ])
+      .filter(([memberId, record]) => memberId && record.code && record.registryNumber)
+  );
+}
+
 function normalizeCourse(course) {
   const sessions = Array.isArray(course.sessions) ? course.sessions : [];
   const modules = Array.isArray(course.modules)
@@ -988,6 +1005,7 @@ function normalizeCourse(course) {
     evaluations: course.evaluations || {},
     diplomaTemplate: course.diplomaTemplate || "Aprovechamiento",
     diplomaReady: Array.isArray(course.diplomaReady) ? course.diplomaReady : [],
+    diplomaRegistry: normalizeDiplomaRegistry(course.diplomaRegistry),
     mailsSent: Array.isArray(course.mailsSent) ? course.mailsSent : [],
     ...course,
     hours: Number(course.hours || 0),
@@ -1010,6 +1028,7 @@ function normalizeCourse(course) {
     attendance: course.attendance || {},
     evaluations: course.evaluations || {},
     diplomaReady: Array.isArray(course.diplomaReady) ? course.diplomaReady : [],
+    diplomaRegistry: normalizeDiplomaRegistry(course.diplomaRegistry),
     mailsSent: Array.isArray(course.mailsSent) ? course.mailsSent : []
   };
 }

@@ -107,6 +107,7 @@ function capture(state) {
     journeyTypes: new Map((state.courses || []).map(course => [course.id, {journeyTypeId:course.journeyTypeId, journeyTypeLabel:course.journeyTypeLabel}])),
     campusLibraries: new Map((state.campusGroups || []).map(group => [group.id, { revision: Number(group.contentRevision || 0), group }])),
     courseCertificates: new Map((state.courses || []).map(course => [course.id, structuredClone(getCourseCertificateSettings(course))])),
+    diplomaRegistries: new Map((state.courses || []).map(course => [course.id, structuredClone(course.diplomaRegistry || {})])),
     teachingCourses: new Map((state.courses || []).map(course => [course.id, structuredClone({
       resources: course.resources, sharedTestQuestionIds: course.sharedTestQuestionIds,
       sharedTestPublished: course.sharedTestPublished, teachingRevision: course.teachingRevision
@@ -238,6 +239,16 @@ function mergeConcurrentAccessChanges(state, baseline, current, instructorUpdate
     course.diplomaReady = [...new Set([...(latest.diplomaReady || []),
       ...(course.diplomaReady || []).filter(id => !changedGrades.has(id) || committed.has(id))])];
   }
+  // El registro del diploma lo asigna y conserva solo el servidor; una copia
+  // concurrente nunca puede borrar ni renumerar una emisión ya congelada.
+  if (baseline) for (const course of state.courses || []) {
+    const latestRegistry = current.diplomaRegistries?.get(course.id);
+    if (!latestRegistry) continue;
+    course.diplomaRegistry = {
+      ...(course.diplomaRegistry || {}),
+      ...structuredClone(latestRegistry)
+    };
+  }
   if (baseline && JSON.stringify(baseline.smtp) !== JSON.stringify(current.smtp)) {
     state.settings = { ...(state.settings || {}), smtp: structuredClone(current.smtp) };
   }
@@ -275,12 +286,13 @@ function mergeConcurrentAccessChanges(state, baseline, current, instructorUpdate
   return state;
 }
 
-function createOnboardingStateAccess(storage) {
+function createOnboardingStateAccess(storage, options = {}) {
   const snapshots = new WeakMap();
   const rejectedCapacityStates = new WeakSet();
   return {
     readState() {
       const state = storage.readState();
+      if (options.finalizeState?.(state)) storage.writeState(state);
       snapshots.set(state, capture(state));
       return state;
     },
@@ -307,6 +319,7 @@ function createOnboardingStateAccess(storage) {
         if (error?.code === "ENROLLMENT_CAPACITY_CONFLICT") rejectedCapacityStates.add(state);
         throw error;
       }
+      options.finalizeState?.(state);
       storage.writeState(state);
       snapshots.set(state, capture(state));
     }

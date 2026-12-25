@@ -24,7 +24,10 @@ const {
 } = require("./storage");
 const { createOnboardingStateAccess } = require("./server/onboarding-state");
 const { getCourseCertificateSettings, getCourseCertificateSections } = require("./server/course-certificate-settings");
-const { readState, writeState, reconcileState } = createOnboardingStateAccess({ readState: readStoredState, writeState: writeStoredState });
+const { readState, writeState, reconcileState } = createOnboardingStateAccess(
+  { readState: readStoredState, writeState: writeStoredState },
+  { finalizeState: ensureDiplomaRegistry }
+);
 const { sendMail, getMailSettings, getMailDeliveryStatus, isMailConfigured, isMailReady } = require("./server/mail-delivery");
 const { buildRawMessage } = require("./smtp");
 const associateOnboardingPreviews = new Map();
@@ -11674,20 +11677,105 @@ function buildDiplomaCode(course, member) {
   return `IZ-${course.startDate.slice(0, 4)}-${course.id.split("-")[1]}-${member.id.split("-")[1]}`;
 }
 
+function isDiplomaRegistryRecord(record) {
+  return Boolean(
+    record && typeof record === "object" &&
+    typeof record.code === "string" && record.code.trim() &&
+    typeof record.registryNumber === "string" && record.registryNumber.trim()
+  );
+}
+
+// Única fuente de verdad del registro: course.diplomaRegistry[memberId] = { code, registryNumber }.
+// Al migrar desde el modelo por índice se conserva exactamente la asignación vigente; a partir
+// de ahí cada emisión nueva toma el siguiente número libre y nunca se recalcula el de otra.
+function ensureDiplomaRegistry(state) {
+  if (!state || typeof state !== "object" || !Array.isArray(state.courses)) {
+    return false;
+  }
+  const membersById = new Map((state.members || []).map((member) => [member.id, member]));
+  const registeredKeys = new Set();
+  const usedNumbers = new Set();
+  let maxSequence = 0;
+  for (const course of state.courses) {
+    if (!course || typeof course !== "object") continue;
+    if (!course.diplomaRegistry || typeof course.diplomaRegistry !== "object" || Array.isArray(course.diplomaRegistry)) {
+      course.diplomaRegistry = {};
+    }
+    for (const [memberId, record] of Object.entries(course.diplomaRegistry)) {
+      if (!isDiplomaRegistryRecord(record)) continue;
+      registeredKeys.add(`${course.id}::${memberId}`);
+      usedNumbers.add(record.registryNumber.trim());
+      const suffix = /(\d+)$/.exec(record.registryNumber.trim());
+      if (suffix) maxSequence = Math.max(maxSequence, Number(suffix[1]));
+    }
+  }
+
+  const pending = [];
+  for (const course of state.courses) {
+    if (!course || typeof course !== "object") continue;
+    for (const memberId of course.diplomaReady || []) {
+      const key = `${course.id}::${String(memberId)}`;
+      if (registeredKeys.has(key)) continue;
+      const member = membersById.get(memberId);
+      if (!member) continue;
+      pending.push({ course, member, memberId: String(memberId), key });
+    }
+  }
+  if (!pending.length) {
+    return false;
+  }
+
+  // Mismo orden que tenía listDiplomas() antes de persistir el registro.
+  pending.sort((a, b) => {
+    const dateDiff = String(a.course.endDate).localeCompare(String(b.course.endDate));
+    if (dateDiff !== 0) return dateDiff;
+    return a.member.name.localeCompare(b.member.name, "es");
+  });
+  // Si no hay ningún registro guardado, es la primera migración: se congela la
+  // asignación actual (por índice) sin inventar números históricos distintos.
+  const legacyMigration = registeredKeys.size === 0;
+  for (let index = 0; index < pending.length; index += 1) {
+    const item = pending[index];
+    const year = String(new Date(item.course.endDate).getFullYear());
+    let registryNumber;
+    if (legacyMigration) {
+      registryNumber = `IZ-DIP-${year}-${String(index + 1).padStart(4, "0")}`;
+    } else {
+      do {
+        maxSequence += 1;
+        registryNumber = `IZ-DIP-${year}-${String(maxSequence).padStart(4, "0")}`;
+      } while (usedNumbers.has(registryNumber));
+    }
+    usedNumbers.add(registryNumber);
+    item.course.diplomaRegistry[item.memberId] = {
+      code: buildDiplomaCode(item.course, item.member),
+      registryNumber
+    };
+    registeredKeys.add(item.key);
+  }
+  return true;
+}
+
 function listDiplomas(state) {
-  return state.courses
+  ensureDiplomaRegistry(state);
+  return (state.courses || [])
     .flatMap((course) =>
       (course.diplomaReady || [])
         .map((memberId) => {
-          const member = state.members.find((item) => item.id === memberId);
+          const member = (state.members || []).find((item) => item.id === memberId);
           if (!member) {
+            return null;
+          }
+          const record = course.diplomaRegistry?.[String(memberId)];
+          if (!isDiplomaRegistryRecord(record)) {
             return null;
           }
 
           return {
             course,
             member,
-            code: buildDiplomaCode(course, member)
+            code: record.code.trim(),
+            registryNumber: record.registryNumber.trim()
           };
         })
         .filter(Boolean)
@@ -11698,11 +11786,7 @@ function listDiplomas(state) {
         return dateDiff;
       }
       return a.member.name.localeCompare(b.member.name, "es");
-    })
-    .map((item, index) => ({
-      ...item,
-      registryNumber: `IZ-DIP-${String(new Date(item.course.endDate).getFullYear())}-${String(index + 1).padStart(4, "0")}`
-    }));
+    });
 }
 
 function findDiplomaByCode(state, code) {
@@ -14796,11 +14880,19 @@ function preserveIssuedDiplomasByCourse(currentState, nextState) {
   nextState.courses.forEach((course) => {
     const courseId = String(course?.id || "").trim();
     const previousCourse = previousCoursesById.get(courseId);
-    if (!courseId || !previousCourse) {
+    if (!courseId) {
+      return;
+    }
+    if (!previousCourse) {
+      // El cliente no puede inventar números de registro para cursos nuevos.
+      course.diplomaRegistry = {};
       return;
     }
 
     course.diplomaReady = mergeDiplomaReadyIds(previousCourse.diplomaReady, course.diplomaReady);
+    // El registro es propiedad del servidor: un guardado completo desfasado no
+    // puede borrarlo, cambiarlo ni reordenarlo.
+    course.diplomaRegistry = structuredClone(previousCourse.diplomaRegistry || {});
   });
 }
 

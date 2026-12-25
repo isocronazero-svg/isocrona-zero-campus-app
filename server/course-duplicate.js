@@ -47,7 +47,7 @@ function buildCourseDuplicate(source, id) {
     })),
     questionBank: each(source.questionBank, question), resources,
     enrolledIds: [], waitingIds: [], enrollmentSubmissions: [], feedbackResponses: [], feedbackReminderLog: {},
-    attendance: {}, evaluations: {}, contentProgress: {}, diplomaReady: [], mailsSent: []
+    attendance: {}, evaluations: {}, contentProgress: {}, diplomaReady: [], diplomaRegistry: {}, mailsSent: []
   };
 }
 

@@ -11714,14 +11714,14 @@ function renderDiplomas(course) {
                     .map(
                       (member) => {
                         const mail = getLatestMailForMemberCourse(course.id, member.id);
-                        const registry = buildRegistryNumber(course, member);
                         const isReady = course.diplomaReady.includes(member.id);
+                        const registry = buildRegistryNumber(course, member);
                         const deliveryStatus = getDiplomaDeliveryStatus(course, member.id, mail);
                         return `
                         <tr>
                           <td>${member.name}</td>
                           <td>${isReady ? (course.evaluations[member.id] ?? "Apto") : `Pendiente | ${course.evaluations[member.id] ?? "Pendiente"}`}</td>
-                          <td>${registry}<br><span class="muted">${buildDiplomaCode(course, member)}</span></td>
+                          <td>${isReady ? `${escapeHtml(registry)}<br><span class="muted">${escapeHtml(buildDiplomaCode(course, member))}</span>` : "Pendiente de emisión"}</td>
                           <td><strong>${deliveryStatus.label}</strong><br><span class="muted">${escapeHtml(deliveryStatus.detail)}</span></td>
                           <td>
                             <div class="chip-row">
@@ -20307,6 +20307,9 @@ function showMemberModeAdminWarning(message = "Estas en modo socio/alumno. Vuelv
 }
 
 function buildDiplomaCode(course, member) {
+  const stored = course?.diplomaRegistry?.[String(member?.id ?? "")];
+  if (stored?.code) return stored.code;
+  // Solo para vistas previas de un diploma aún no emitido; un emitido usa el registro guardado.
   return `IZ-${course.startDate.slice(0, 4)}-${course.id.split("-")[1]}-${member.id.split("-")[1]}`;
 }
 
@@ -21597,34 +21600,8 @@ function isViewAllowed(viewId) {
 }
 
 function buildRegistryNumber(course, member) {
-  const records = state.courses
-    .flatMap((item) =>
-      (item.diplomaReady || [])
-        .map((memberId) => {
-          const diplomaMember = findMember(memberId);
-          if (!diplomaMember) {
-            return null;
-          }
-          return {
-            course: item,
-            member: diplomaMember
-          };
-        })
-        .filter(Boolean)
-    )
-    .sort((a, b) => {
-      const dateDiff = String(a.course.endDate).localeCompare(String(b.course.endDate));
-      if (dateDiff !== 0) {
-        return dateDiff;
-      }
-      return a.member.name.localeCompare(b.member.name, "es");
-    });
-
-  const index = records.findIndex(
-    (item) => item.course.id === course.id && item.member.id === member.id
-  );
-  const year = new Date(course.endDate).getFullYear();
-  return `IZ-DIP-${year}-${String(index + 1).padStart(4, "0")}`;
+  const stored = course?.diplomaRegistry?.[String(member?.id ?? "")];
+  return stored?.registryNumber || "";
 }
 
 function getMemberHistory(memberId) {
