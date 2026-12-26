@@ -11,9 +11,22 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
 const ivaspeDir = path.join(repoRoot, "data", "test-zone", "ivaspe");
+const requiredDailyIvaspeFiles = [
+  "incendios-urbanos-estructurales-20261226-01.csv",
+  "incendios-forestales-20261226-01.csv",
+  "riesgo-quimico-mercancias-peligrosas-20261226-01.csv",
+  "rescate-salvamento-20261226-01.csv"
+];
+for (const name of requiredDailyIvaspeFiles) {
+  assert.ok(existsSync(path.join(ivaspeDir, name)), `Falta el CSV del lote diario 2026-12-26: ${name}`);
+}
+const dailyIvaspeCount = requiredDailyIvaspeFiles
+  .reduce((total, name) => total + readFileSync(path.join(ivaspeDir, name), "utf8").trim().split(/\r?\n/).length - 1, 0);
+assert.equal(dailyIvaspeCount, 100, "El lote diario 2026-12-26 debe tener exactamente 100 preguntas");
 const bundledIvaspeCount = readdirSync(ivaspeDir)
   .filter((name) => name.endsWith(".csv") && !name.startsWith("_"))
   .reduce((total, name) => total + readFileSync(path.join(ivaspeDir, name), "utf8").trim().split(/\r?\n/).length - 1, 0);
+assert.ok(bundledIvaspeCount >= 275, "El banco IVASPE no puede quedarse por debajo de 275 preguntas");
 const bundledDefaultStatePath = path.join(repoRoot, "data", "default-state.json");
 const nodeModulesCandidates = [
   path.join(repoRoot, "node_modules"),

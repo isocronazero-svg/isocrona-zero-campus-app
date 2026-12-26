@@ -25,6 +25,7 @@ prompt,optionA,optionB,optionC,optionD,correctIndex,part,category,difficulty,exp
 - `difficulty`: solo `facil`, `media` o `dificil`; el lote debe contener las tres y queda registrado el reparto.
 - `explanation`: explicación breve y útil de por qué la correcta lo es y por qué falla el distractor principal. **Siempre termina con una fuente explícita** `Fuente: ...` (autor/organismo, título, edición o capítulo). No se inventan artículos, páginas ni números de norma; si no se ha podido verificar la existencia de la fuente, no se usa.
 - CSV en UTF-8, sin comas sin escapar (se genera con comillas CSV), sin saltos de línea dentro de campos.
+- **Opciones equilibradas:** las cuatro opciones deben ser plausibles y de longitud comparable; la correcta no debe destacar sistemáticamente por ser la más larga y se evitan absolutos del tipo «siempre», «nunca», «solo» o «solamente» en los distractores. Se mide con `longitud(correcta)` frente a la media de distractores, el recuento de correctas estrictamente más largas y el ratio máximo entre opciones.
 
 ## Fuentes consultadas y verificadas (26/12/2026)
 
@@ -80,5 +81,7 @@ node scripts/check-test-zone-duplicate-bank.mjs
 - `incendios-forestales-20261226-01.csv` — 25, 8/12/5; posiciones repartidas.
 - `riesgo-quimico-mercancias-peligrosas-20261226-01.csv` — 25, 7/13/5; posiciones repartidas.
 - `rescate-salvamento-20261226-01.csv` — 25, 7/13/5; posiciones repartidas.
+
+Tras la revisión editorial de las opciones: correcta estrictamente más larga en **13/100** (12 empates adicionales en el máximo), longitudes medias **53,8** correcta vs **52,7** distractores, ratio máximo entre opciones **1,47** (medio 1,21) y **0/100** preguntas con absolutos en cualquiera de sus opciones. Se sustituyeron los solapes semánticos con el banco previo: ataque transitorio, pérdida de carga por fricción y diámetro de manguera (urbanos); punto de acogida de víctimas, criterio de nudo y desviación con cuerda (rescate).
 
 Evidencia de esta ejecución: `_agentes/resultados/isocrona-preguntas-20261226.md`.
