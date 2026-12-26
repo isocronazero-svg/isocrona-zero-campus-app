@@ -109,6 +109,7 @@ const extraCheckScripts = [
   "scripts/check-member-notifications.mjs",
   "scripts/check-test-zone.mjs",
   "scripts/check-test-zone-ivaspe-csv-files.mjs",
+  "scripts/check-test-zone-duplicate-bank.mjs",
   "scripts/check-test-zone-ivaspe-dry-run.mjs",
   "scripts/check-test-zone-normalizer.mjs",
   "scripts/check-instructor-certificates.mjs",

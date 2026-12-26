@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +10,23 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
+const ivaspeDir = path.join(repoRoot, "data", "test-zone", "ivaspe");
+const requiredDailyIvaspeFiles = [
+  "incendios-urbanos-estructurales-20261226-01.csv",
+  "incendios-forestales-20261226-01.csv",
+  "riesgo-quimico-mercancias-peligrosas-20261226-01.csv",
+  "rescate-salvamento-20261226-01.csv"
+];
+for (const name of requiredDailyIvaspeFiles) {
+  assert.ok(existsSync(path.join(ivaspeDir, name)), `Falta el CSV del lote diario 2026-12-26: ${name}`);
+}
+const dailyIvaspeCount = requiredDailyIvaspeFiles
+  .reduce((total, name) => total + readFileSync(path.join(ivaspeDir, name), "utf8").trim().split(/\r?\n/).length - 1, 0);
+assert.equal(dailyIvaspeCount, 100, "El lote diario 2026-12-26 debe tener exactamente 100 preguntas");
+const bundledIvaspeCount = readdirSync(ivaspeDir)
+  .filter((name) => name.endsWith(".csv") && !name.startsWith("_"))
+  .reduce((total, name) => total + readFileSync(path.join(ivaspeDir, name), "utf8").trim().split(/\r?\n/).length - 1, 0);
+assert.ok(bundledIvaspeCount >= 275, "El banco IVASPE no puede quedarse por debajo de 275 preguntas");
 const bundledDefaultStatePath = path.join(repoRoot, "data", "default-state.json");
 const nodeModulesCandidates = [
   path.join(repoRoot, "node_modules"),
@@ -217,13 +234,13 @@ async function main() {
     assert.equal((await member.request("POST", importPath + "/apply", { part: "IVASPE", bundled: true }, true)).status, 403);
     const beforeImport = (await admin.request("GET", "/api/state")).body;
     const previewImport = (await admin.request("POST", importPath + "/preview", { part: "IVASPE", bundled: true })).body;
-    assert.equal(previewImport.ready, 175);
+    assert.equal(previewImport.ready, bundledIvaspeCount);
     assert.equal(previewImport.errors.length, 0);
     assert.equal((await admin.request("GET", "/api/state")).body.testZoneQuestions.length, beforeImport.testZoneQuestions.length, "Revisar no escribe");
     const imported = (await admin.request("POST", importPath + "/apply", { part: "IVASPE", bundled: true })).body;
-    assert.equal(imported.ready, 175);
+    assert.equal(imported.ready, bundledIvaspeCount);
     const repeatImport = (await admin.request("POST", importPath + "/apply", { part: "IVASPE", bundled: true })).body;
-    assert.equal(repeatImport.ready, 0); assert.equal(repeatImport.duplicates, 175);
+    assert.equal(repeatImport.ready, 0); assert.equal(repeatImport.duplicates, bundledIvaspeCount);
     const bankInfo = (await admin.request("GET", importPath)).body;
     assert.ok(bankInfo.blocks.some(b => b.part === "TEMARIO COMÚN"));
     assert.ok(bankInfo.blocks.some(b => b.part === "GUADALAJARA"));
