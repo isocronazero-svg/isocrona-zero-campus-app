@@ -163,7 +163,7 @@ for (const [changes, headline] of [
   assert.ok(html.includes(`<strong>${headline}</strong>`), headline);
   assert.doesNotMatch(html, /Curso completado/);
   if (headline === "Aula sin contenido publicado") assert.match(html, /Todavia no hay contenido publicado/);
-  if (headline === "Diploma disponible") assert.match(html, /Ir a Mis diplomas/);
+  if (headline === "Diploma disponible") assert.match(html, /Ir a Mis certificados/);
 }
 console.log("Learner journey distinguishes content progress from diploma completion.");
 
@@ -180,6 +180,7 @@ function renderEnrollment({ fee = 0, submission = null, waiting = false, full = 
     getCourseEnrolledCount: () => 1, isCourseOpenForEnrollment: () => open, getPublishedLessonCount: () => 0,
     getCourseEnrollmentCall: () => ({ waitlistMode: full, audienceLabel: "Solo socios", statusLabel: "Plazas disponibles", ctaLabel: full ? "Unirme a lista de espera" : "Inscribirme ahora" }),
     getCourseEnrollmentSubmission: () => submission, renderLearnerJourneyCard: () => "",
+    enrollmentCertificateDownloadUrl: (courseId) => `/api/member/courses/${courseId}/enrollment-certificate.pdf?download=1`,
     getEnrollmentSubmissionStatusLabel: (status) => status, getEnrollmentSubmissionTone: () => "neutral",
     renderStoredProofLink: (proof) => proof ? '<a href="/qa-proof">Abrir justificante</a>' : ""
   });
@@ -415,3 +416,53 @@ for (const [label, fixture, headline, evidence] of nextStepCases) {
   if (label === "attendance-unset") assert.doesNotMatch(html, /Asistencia registrada/);
 }
 console.log("Learner next step and material accessibility checks passed.");
+
+function renderMemberCertificates(course, journey, { preview = false } = {}) {
+  return vm.runInNewContext(
+    `${source("enrollmentCertificateDownloadUrl")}\n${source("renderMemberDiplomas")}\nrenderMemberDiplomas(member);`,
+    {
+      member: { id: "member-qa", name: "Socio QA" },
+      state: { courses: [course] },
+      escapeHtml,
+      isMemberPreviewSession: () => preview,
+      getCourseEnrollmentSubmission: () => null,
+      getLearnerCourseJourney: () => journey,
+      getLearnerPendingDiplomaReasons: () => journey.hasDiploma ? [] : [
+        { label: "Asistencia", ok: false }, { label: "Evaluacion", ok: false }
+      ],
+      renderInstructorCertificates: () => ""
+    }
+  );
+}
+const pendingCertificateCourse = {
+  id: "course-qa", title: "Jornada QA", enrolledIds: ["member-qa"], waitingIds: [],
+  diplomaReady: [], enrollmentCertificateAvailable: true
+};
+const pendingCertificateJourney = {
+  attendance: 0, evaluation: "Pendiente", enrolled: true, waiting: false, hasDiploma: false
+};
+let certificatesHtml = renderMemberCertificates(pendingCertificateCourse, pendingCertificateJourney);
+assert.match(certificatesHtml, /Mis certificados/);
+assert.match(certificatesHtml, /Certificados de inscripción/);
+assert.match(certificatesHtml, /Diplomas y acreditaciones de formación realizada/);
+assert.match(certificatesHtml, /No acredita asistencia/);
+assert.match(certificatesHtml, /Descargar certificado de inscripción/);
+assert.match(certificatesHtml, /\/api\/member\/courses\/course-qa\/enrollment-certificate\.pdf\?download=1/);
+assert.match(certificatesHtml, /Pendiente: Asistencia, Evaluacion/);
+assert.doesNotMatch(certificatesHtml, /Descargar PDF/);
+assert.doesNotMatch(renderMemberCertificates(pendingCertificateCourse, pendingCertificateJourney, { preview: true }),
+  /Descargar certificado de inscripción/);
+
+const issuedCertificateCourse = {
+  ...pendingCertificateCourse, diplomaReady: ["member-qa"], enrollmentCertificateAvailable: false
+};
+const issuedCertificateJourney = {
+  attendance: 100, evaluation: "Apto", enrolled: true, waiting: false, hasDiploma: true
+};
+certificatesHtml = renderMemberCertificates(issuedCertificateCourse, issuedCertificateJourney);
+assert.match(certificatesHtml, /Diploma disponible/);
+assert.match(certificatesHtml, /100% asistencia/);
+assert.match(certificatesHtml, /\/api\/diplomas\/course-qa\/member-qa\.pdf/);
+assert.match(certificatesHtml, /Descargar PDF acumulado/);
+assert.doesNotMatch(certificatesHtml, /Descargar certificado de inscripción/);
+console.log("Member certificates separate enrollment certificates from completed-training diplomas.");
