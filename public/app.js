@@ -6325,7 +6325,7 @@ function renderNav() {
         { id: "overview", label: "Mi aula", action: "nav", view: "overview" },
         { id: "campus", label: "Campus", action: "open-member-campus-mode", mode: "courses", sections: CAMPUS_SECTION_LINKS.filter((section) => !campusOnlySession || section.id !== "campusSectionGroups") },
         { id: "test", label: "Zona Test", action: "nav", view: "test", sections: TEST_SECTION_LINKS },
-        { id: "diplomas", label: "Mis diplomas", action: "open-member-campus-mode", mode: "diplomas" },
+        { id: "diplomas", label: "Mis certificados", action: "open-member-campus-mode", mode: "diplomas" },
         { id: "join", label: campusOnlySession ? "Hazte socio" : "Mi perfil", action: "nav", view: "join" }
       ]
     : navItems;
@@ -7148,6 +7148,8 @@ function renderMemberOverview() {
   const visibleManualNotices = member ? getVisibleManualCampusNotices(member.id, ownCourses) : [];
   const featuredNotice = visibleManualNotices[0] || null;
   const diplomaCourses = state.courses.filter((course) => (course.diplomaReady || []).includes(member?.id));
+  const enrollmentCertificateCourses = state.courses.filter((course) => course.enrollmentCertificateAvailable === true);
+  const availableDocuments = diplomaCourses.length + enrollmentCertificateCourses.length;
 
   return `
     <div class="panel-stack">
@@ -7155,12 +7157,12 @@ function renderMemberOverview() {
         <div>
           <p class="eyebrow">Tu area personal</p>
           <h3>Mi aula</h3>
-          <p class="muted">Aqui solo ves tu zona personal: aula, diplomas, avisos y tu ficha de socio.</p>
+          <p class="muted">Aquí solo ves tu zona personal: aula, certificados, avisos y tu ficha de socio.</p>
         </div>
         <div class="chip-row">
           <button class="primary-button" type="button" data-action="nav" data-view="join">Mi ficha de socio</button>
           <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="courses">Ver cursos</button>
-          <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="diplomas">Ver diplomas</button>
+          <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="diplomas">Ver certificados</button>
         </div>
       </div>
 
@@ -7232,14 +7234,24 @@ function renderMemberOverview() {
       <div class="mail-card">
         <div class="panel-header">
           <div>
-            <h4>Mis diplomas</h4>
-            <p class="muted">Accede a tus documentos disponibles sin depender de un curso activo.</p>
+            <h4>Mis certificados</h4>
+            <p class="muted">Certificados de inscripción y diplomas de formación disponible.</p>
           </div>
-          <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="diplomas">Abrir diplomas</button>
+          <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="diplomas">Abrir certificados</button>
         </div>
         ${
-          diplomaCourses.length
-            ? diplomaCourses
+          availableDocuments
+            ? `${enrollmentCertificateCourses
+                .slice(0, 4)
+                .map(
+                  (course) => `
+                    <div class="timeline-item">
+                      <strong>${escapeHtml(course.title)}</strong>
+                      <p class="muted">Certificado de inscripción disponible</p>
+                    </div>
+                  `
+                )
+                .join("")}${diplomaCourses
                 .slice(0, 4)
                 .map(
                   (course) => `
@@ -7249,8 +7261,8 @@ function renderMemberOverview() {
                     </div>
                   `
                 )
-                .join("")
-            : `<p class="muted">Todavia no tienes diplomas.</p>`
+                .join("")}`
+            : `<p class="muted">Todavía no tienes certificados ni diplomas disponibles.</p>`
         }
       </div>
 
@@ -7352,7 +7364,7 @@ function renderJoinView() {
           <button class="ghost-button" type="button" data-action="nav" data-view="join" data-anchor="joinSectionPaymentProof">Cuota y justificante</button>
           <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="courses">Mis cursos</button>
           <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="alerts">Avisos${member && getUnreadMemberNotifications(member.id).length ? ` <span class="notice-count">${getUnreadMemberNotifications(member.id).length} sin leer</span>` : ""}</button>
-          <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="diplomas">Mis diplomas</button>
+          <button class="ghost-button" type="button" data-action="open-member-campus-mode" data-mode="diplomas">Mis certificados</button>
         </div>
 
         <div class="course-grid associate-anchor" id="joinSectionProfileStatus">
@@ -10606,7 +10618,7 @@ function renderCampus() {
                 : effectiveCampusSectionMode === "diplomas"
                   ? isAdminView()
                     ? "Diplomas"
-                    : "Mis diplomas"
+                    : "Mis certificados"
                   : effectiveCampusSectionMode === "operations"
                     ? "Operativa"
                     : isAdminView()
@@ -10805,7 +10817,7 @@ function renderCourses() {
           <div class="course-page-actions">
             <button type="button" class="ghost-button" data-action="set-course-section-mode" data-mode="catalog">Volver a cursos</button>
             ${learnerStudyMode ? `<button type="button" class="ghost-button" data-action="set-course-section-mode" data-mode="details">Ver ficha del curso</button>` : ""}
-            <button type="button" class="ghost-button" data-action="set-campus-section-mode" data-mode="diplomas">Mis diplomas</button>
+            <button type="button" class="ghost-button" data-action="set-campus-section-mode" data-mode="diplomas">Mis certificados</button>
           </div>
         ` : ""}
       </div>
@@ -11429,9 +11441,13 @@ function renderInstructorCertificates(course, ownMember = null) {
   </section>`;
 }
 
+function enrollmentCertificateDownloadUrl(courseId) {
+  return `/api/member/courses/${encodeURIComponent(courseId)}/enrollment-certificate.pdf?download=1`;
+}
+
 function renderMemberDiplomas(member) {
   if (!member) {
-    return `<div class="empty-state">No hay persona activa para consultar tus diplomas.</div>`;
+    return `<div class="empty-state">No hay persona activa para consultar tus certificados.</div>`;
   }
 
   const memberCourses = state.courses.filter(
@@ -11444,15 +11460,15 @@ function renderMemberDiplomas(member) {
   const teachingCertificates = state.courses.map(course => renderInstructorCertificates(course, member)).join("");
   if (!memberCourses.length) {
     return `
-      <div class="panel-stack">
+      <div class="panel-stack member-certificates">
         <div class="panel-header associate-anchor" id="diplomaSectionActions">
           <div>
-            <p class="eyebrow">Campus · Mis diplomas</p>
-            <h3>Todavia no tienes cursos vinculados</h3>
-            <p class="muted">Cuando te inscribas o completes un curso, aqui veras su salida acreditativa.</p>
+            <p class="eyebrow">Campus · Mis certificados</p>
+            <h3>Todavía no tienes cursos vinculados</h3>
+            <p class="muted">Cuando te inscribas o completes un curso, aquí verás por separado los certificados de inscripción y los diplomas de formación realizada.</p>
           </div>
         </div>
-        <div class="empty-state">Todavia no hay diplomas ni cursos asociados a tu ficha.</div>
+        <div class="empty-state">Todavía no hay certificados ni cursos asociados a tu ficha.</div>
         ${teachingCertificates}
       </div>
     `;
@@ -11466,20 +11482,23 @@ function renderMemberDiplomas(member) {
       const pendingSummary = pendingItems.length
         ? pendingItems.map((item) => item.label).join(", ")
         : "No queda nada pendiente";
+      const enrollmentAvailable = course.enrollmentCertificateAvailable === true && !isMemberPreviewSession();
+      const enrollmentSubmission = getCourseEnrollmentSubmission(course, member.id);
+      const enrollmentPendingText = journey.waiting
+        ? "Pendiente de confirmación de plaza."
+        : enrollmentSubmission
+          ? "Pendiente de confirmación de la inscripción o de validación del pago."
+          : journey.enrolled
+            ? "Pendiente de confirmar la inscripción."
+            : "No consta una inscripción activa en este curso.";
+      const diplomaUrl = `/api/diplomas/${encodeURIComponent(course.id)}/${encodeURIComponent(member.id)}`;
 
       return `
-        <article class="table-card">
+        <article class="table-card member-certificate-course">
           <div class="panel-header">
             <div>
               <p class="eyebrow">Curso</p>
               <h4>${escapeHtml(course.title)}</h4>
-              <p class="muted">${
-                journey.hasDiploma
-                  ? "Tu diploma ya esta disponible."
-                  : pendingItems.length
-                    ? `Todavia falta: ${escapeHtml(pendingSummary)}.`
-                    : "El curso esta en revision final para emitir el diploma."
-              }</p>
             </div>
             <div class="chip-row compact-chip-row">
               <span class="small-chip">${escapeHtml(journey.hasDiploma ? "Diploma disponible" : "Pendiente de cierre")}</span>
@@ -11487,26 +11506,34 @@ function renderMemberDiplomas(member) {
               <span class="small-chip">${escapeHtml(`${Number(journey.attendance || 0)}% asistencia`)}</span>
             </div>
           </div>
-          <div class="status-note ${journey.hasDiploma ? "success" : pendingItems.length ? "warning" : "info"}">
-            ${
-              journey.hasDiploma
-                ? "Puedes abrirlo o descargarlo ahora mismo."
-                : pendingItems.length
-                  ? `Sigue pendiente: ${escapeHtml(pendingSummary)}.`
-                  : "El curso esta en revision final para emitir el diploma."
-            }
+          <div class="member-certificate-grid">
+            <section class="mail-card" aria-label="Certificados de inscripción">
+              <h5>Certificados de inscripción</h5>
+              <p class="muted">Documento de la inscripción confirmada para solicitar permisos de formación antes del curso. No acredita asistencia.</p>
+              ${enrollmentAvailable
+                ? `<p><strong>Disponible</strong></p>
+                   <div class="chip-row">
+                     <a class="mini-button button-link" href="${enrollmentCertificateDownloadUrl(course.id)}" download="certificado-inscripcion.pdf">Descargar certificado de inscripción</a>
+                   </div>`
+                : `<p class="muted">${escapeHtml(enrollmentPendingText)}</p>`}
+            </section>
+            <section class="mail-card" aria-label="Diplomas y acreditaciones de formación realizada">
+              <h5>Diplomas y acreditaciones de formación realizada</h5>
+              ${journey.hasDiploma
+                ? `<p><strong>Diploma disponible</strong> · ${escapeHtml(`${Number(journey.attendance || 0)}% asistencia`)}</p>
+                   <div class="chip-row">
+                     <a class="button-link" target="_blank" rel="noopener noreferrer" href="${diplomaUrl}">Abrir diploma</a>
+                     <a class="mini-button button-link" href="${diplomaUrl}.pdf">Descargar PDF</a>
+                     <a class="mini-button button-link" href="${diplomaUrl}.docx">Descargar Word</a>
+                   </div>`
+                : `<p class="muted">${pendingItems.length
+                    ? `Pendiente: ${escapeHtml(pendingSummary)}.`
+                    : "Pendiente de cierre del curso."}</p>
+                   <p class="muted">Se emite cuando se acredite la formación realizada, con la asistencia, evaluación y demás requisitos del curso.</p>`}
+            </section>
           </div>
           <div class="chip-row">
-            ${
-              journey.hasDiploma
-                ? `
-                    <a class="button-link" target="_blank" rel="noreferrer" href="/api/diplomas/${course.id}/${member.id}">Abrir diploma</a>
-                    <a class="mini-button" href="/api/diplomas/${course.id}/${member.id}.pdf">Descargar PDF</a>
-                    <a class="mini-button" href="/api/diplomas/${course.id}/${member.id}.docx">Descargar Word</a>
-                  `
-                : ""
-            }
-            <button class="${journey.hasDiploma ? "ghost-button" : "primary-button"}" data-action="select-course" data-course-id="${course.id}">
+            <button class="${journey.hasDiploma ? "ghost-button" : "primary-button"}" type="button" data-action="select-course" data-course-id="${escapeHtml(course.id)}">
               ${journey.hasDiploma ? "Ver curso" : "Abrir ficha del curso"}
             </button>
           </div>
@@ -11519,32 +11546,32 @@ function renderMemberDiplomas(member) {
   const pendingDiplomas = memberCourses.length - availableDiplomas;
 
   return `
-    <div class="panel-stack">
+    <div class="panel-stack member-certificates">
       <div class="panel-header associate-anchor" id="diplomaSectionActions">
         <div>
-          <p class="eyebrow">Campus · Mis diplomas</p>
+          <p class="eyebrow">Campus · Mis certificados</p>
           <h3>${escapeHtml(member.name)}</h3>
-          <p class="muted">Aqui ves todos tus cursos con salida acreditativa: los diplomas disponibles y lo que falta en cada caso.</p>
+          <p class="muted">Aquí ves por separado los certificados de inscripción (para solicitar permisos antes del curso) y los diplomas o acreditaciones de formación realizada. La inscripción no acredita asistencia.</p>
         </div>
       </div>
       <div class="status-note info">
-        Ahora mismo tienes <strong>${availableDiplomas}</strong> diploma(s) disponible(s) y
-        <strong>${pendingDiplomas}</strong> curso(s) pendiente(s) de cierre.
+        Ahora mismo tienes <strong>${availableDiplomas}</strong> diploma(s) de formación disponible(s) y
+        <strong>${pendingDiplomas}</strong> curso(s) pendiente(s) de acreditar la formación.
       </div>
-      <section aria-label="Certificado de actividad">
-        <h4>Certificado de actividad</h4>
+      <div class="panel-stack associate-anchor" id="diplomaSectionDocuments">
+        ${diplomaCards}
+      </div>
+      <section class="mail-card" aria-label="Certificado de formación acumulada">
+        <h4>Certificado de formación acumulada</h4>
         ${availableDiplomas ? `
           <p class="muted">${availableDiplomas} actividad(es) acreditada(s). El certificado incluye el detalle y el total de horas lectivas.</p>
           <div class="chip-row">
             <a class="button-link" target="_blank" rel="noopener noreferrer" href="/api/member/activity-certificate.pdf?memberId=${encodeURIComponent(member.id)}">Ver certificado</a>
-            <a class="mini-button" href="/api/member/activity-certificate.pdf?memberId=${encodeURIComponent(member.id)}&amp;download=1">Descargar PDF acumulado</a>
+            <a class="mini-button button-link" href="/api/member/activity-certificate.pdf?memberId=${encodeURIComponent(member.id)}&amp;download=1">Descargar PDF acumulado</a>
           </div>
-        ` : `<p class="muted">El certificado acumulado estara disponible cuando tengas actividades acreditadas.</p>`}
+        ` : `<p class="muted">Estara disponible cuando tengas actividades acreditadas.</p>`}
       </section>
-      <div class="panel-stack associate-anchor" id="diplomaSectionDocuments">
-        ${diplomaCards}
-        ${teachingCertificates}
-      </div>
+      ${teachingCertificates}
     </div>
   `;
 }
@@ -13382,7 +13409,7 @@ function renderLearnerActionStrip(course, memberId, options = {}) {
               data-action="${journey.hasDiploma ? "set-campus-section-mode" : "set-learner-course-workspace-mode"}"
               data-mode="${journey.hasDiploma ? "diplomas" : "feedback"}"
             >
-              ${escapeHtml(journey.hasDiploma ? "Ir a Mis diplomas" : "Ir a valoración")}
+              ${escapeHtml(journey.hasDiploma ? "Ir a Mis certificados" : "Ir a valoración")}
             </button>
           `
           : ""
@@ -15228,15 +15255,8 @@ function renderSelectedCourse(course) {
     ? course.applicableEnrollmentFee
     : getApplicableCourseFee(course, isAssociateParticipant ? "member" : "external");
   const enrollmentPriceLabel = formatCourseFee(enrollmentApplicableFee);
-  const certificateStoredAmount = enrollmentSubmission?.amount;
-  const certificateAmount = certificateStoredAmount != null && certificateStoredAmount !== "" &&
-    Number.isFinite(Number(certificateStoredAmount))
-    ? Number(certificateStoredAmount) : enrollmentApplicableFee;
-  const canDownloadEnrollmentCertificate = !isPreviewMode && journey.enrolled &&
-    enrollmentSubmission?.status === "confirmed" &&
-    Number.isFinite(certificateAmount) && certificateAmount >= 0 &&
-    (certificateAmount === 0 || enrollmentSubmission?.paymentStatus === "validated");
-  const enrollmentCertificateUrl = `/api/member/courses/${encodeURIComponent(course.id)}/enrollment-certificate.pdf?download=1`;
+  const canDownloadEnrollmentCertificate = !isPreviewMode && course.enrollmentCertificateAvailable === true;
+  const enrollmentCertificateUrl = enrollmentCertificateDownloadUrl(course.id);
   const enrollmentRequiresPayment = enrollmentApplicableFee > 0 || Number(enrollmentSubmission?.amount || 0) > 0;
   const enrollmentNeedsProof = enrollmentSubmission?.status === "pending-proof" ||
     (enrollmentRequiresPayment && !enrollmentSubmission?.paymentProof) ||
@@ -15253,7 +15273,7 @@ function renderSelectedCourse(course) {
         : enrollmentCall.closedMode ? "Inscripción cerrada" : "Inscripcion no disponible";
   const enrollmentDescription = journey.enrolled
     ? journey.hasDiploma
-      ? "Has completado el curso y tu diploma ya esta disponible en Mis diplomas."
+      ? "Has completado el curso y tu diploma ya esta disponible en Mis certificados."
       : "Ya estas dentro del curso y puedes pasar directamente al aula."
     : journey.waiting
       ? "Tu solicitud ya esta registrada y esta pendiente de plaza o validacion administrativa."
@@ -15384,7 +15404,7 @@ function renderSelectedCourse(course) {
                     ? "No consta una solicitud de inscripción."
                     : !journey.enrolled || enrollmentSubmission.status !== "confirmed"
                       ? "La inscripción está pendiente de confirmación."
-                      : certificateAmount > 0 && enrollmentSubmission.paymentStatus !== "validated"
+                      : enrollmentRequiresPayment && enrollmentSubmission.paymentStatus !== "validated"
                         ? "Tesorería debe validar el pago."
                         : "Comprueba el estado de tu inscripción con la asociación."}</p>`
               }
@@ -15668,7 +15688,7 @@ function renderLearnerProgressGuard(course, memberId, options = {}) {
   if (journey.hasDiploma) {
     tone = "success";
     title = "Diploma disponible";
-    detail = "Descárgalo aquí o vuelve a encontrarlo en Mis diplomas.";
+    detail = "Descárgalo aquí o vuelve a encontrarlo en Mis certificados.";
     primaryActionHtml = `<a class="button-link" href="/api/diplomas/${encodeURIComponent(course.id)}/${encodeURIComponent(memberId)}.pdf">Descargar diploma (PDF)</a>`;
   } else if (journey.waiting) {
     title = "Estás en lista de espera";
@@ -16097,23 +16117,7 @@ function renderCourseCard(course, role) {
   const currentMemberId = state.selectedMemberId;
   const isEnrolled = currentMemberId && course.enrolledIds.includes(currentMemberId);
   const isWaiting = currentMemberId && course.waitingIds.includes(currentMemberId);
-  const certificateSubmission = getCourseEnrollmentSubmission(course, currentMemberId);
-  const certificateMember = (state.members || []).find((item) => item.id === currentMemberId);
-  const certificateIsAssociate = (state.associates || []).some((associate) =>
-    (certificateMember?.associateId && associate.id === certificateMember.associateId) ||
-    associate.linkedMemberId === currentMemberId
-  );
-  const certificateConfiguredAmount = Number(certificateIsAssociate
-    ? course.memberEnrollmentFee ?? course.enrollmentFee ?? 0
-    : course.nonMemberEnrollmentFee ?? course.enrollmentFee ?? 0);
-  const certificateStoredAmount = certificateSubmission?.amount;
-  const certificateAmount = certificateStoredAmount != null && certificateStoredAmount !== "" &&
-    Number.isFinite(Number(certificateStoredAmount))
-    ? Number(certificateStoredAmount) : certificateConfiguredAmount;
-  const canDownloadEnrollmentCertificate = role === "member" && isEnrolled &&
-    certificateSubmission?.status === "confirmed" &&
-    Number.isFinite(certificateAmount) && certificateAmount >= 0 &&
-    (certificateAmount === 0 || certificateSubmission?.paymentStatus === "validated");
+  const canDownloadEnrollmentCertificate = role === "member" && course.enrollmentCertificateAvailable === true;
 
   fragment.querySelector('[data-slot="type"]').textContent = describeCourseType(course);
   fragment.querySelector('[data-slot="status"]').textContent = EnrollmentTime.courseWindowState(course) === "closed"
@@ -18623,7 +18627,7 @@ function renderLearnerJourneyCard(course, memberId, options = {}) {
           : ""
       }
       <div class="chip-row">
-        <button class="primary-button" type="button" data-action="${journey.hasDiploma ? "set-campus-section-mode" : journey.enrolled ? "open-course-workbench-tab" : "select-course"}" ${journey.hasDiploma ? 'data-mode="diplomas"' : `data-course-id="${course.id}" ${journey.enrolled ? 'data-mode="learner"' : ""}`}>${journey.hasDiploma ? "Ir a Mis diplomas" : journey.enrolled ? "Entrar al aula" : journey.waiting ? "Ver estado de matricula" : "Ver curso"}</button>
+        <button class="primary-button" type="button" data-action="${journey.hasDiploma ? "set-campus-section-mode" : journey.enrolled ? "open-course-workbench-tab" : "select-course"}" ${journey.hasDiploma ? 'data-mode="diplomas"' : `data-course-id="${course.id}" ${journey.enrolled ? 'data-mode="learner"' : ""}`}>${journey.hasDiploma ? "Ir a Mis certificados" : journey.enrolled ? "Entrar al aula" : journey.waiting ? "Ver estado de matricula" : "Ver curso"}</button>
         ${
           !journey.enrolled && !journey.waiting && String(course.status || "") === "Inscripcion abierta" && EnrollmentTime.courseWindowState(course) !== "closed" && !isMemberPreviewSession()
             ? `<button class="ghost-button" type="button" data-action="${isCourseOpenForEnrollment(course) ? "prepare-course-enrollment" : "select-course"}" data-course-id="${course.id}">${escapeHtml(isCourseOpenForEnrollment(course) ? getCourseEnrollmentCall(course).ctaLabel : "Ver apertura")}</button>`
@@ -20784,7 +20788,7 @@ function getMemberCampusAlerts(memberId) {
         priority: 0,
         tone: "success",
         title: `Diploma disponible: ${course.title}`,
-        detail: "Ya puedes abrirlo o descargarlo desde Mis diplomas.",
+        detail: "Ya puedes abrirlo o descargarlo desde Mis certificados.",
         action: "set-campus-section-mode",
         mode: "diplomas",
         actionLabel: "Ver diploma"

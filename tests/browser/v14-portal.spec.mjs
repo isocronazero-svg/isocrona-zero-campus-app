@@ -735,7 +735,7 @@ for (const { name, browserName, options } of profiles) {
         console.log("[V1.4 QA navigation] courses opened");
         await expect(panel.getByText("Jornada pública QA", { exact: true }).first()).toBeVisible();
         if (options.isMobile) await page.getByRole("button", { name: "Abrir menú principal" }).click();
-        await page.locator("#nav").getByRole("button", { name: "Mis diplomas", exact: true }).click({ timeout: 12000 });
+        await page.locator("#nav").getByRole("button", { name: "Mis certificados", exact: true }).click({ timeout: 12000 });
         await expect(panel.locator("#campusSectionDiplomas")).toBeVisible();
         if (options.isMobile) await page.getByRole("button", { name: "Abrir menú principal" }).click();
         await page.locator("#nav").getByRole("button", { name: "Mi aula", exact: true }).click();
@@ -864,13 +864,29 @@ for (const { name, browserName, options } of profiles) {
         await expect(courseCertificate).toHaveAttribute("href", new URL(certificatePath).pathname + "?download=1");
 
         if (options.isMobile) await member.getByRole("button", { name: "Abrir menú principal" }).click();
-        await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Mis diplomas", exact: true }).click({ timeout: 12000 });
+        await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Mis certificados", exact: true }).click({ timeout: 12000 });
         const diplomas = panel.locator("#campusSectionDiplomas");
         await expect(diplomas.getByText("Jornada pública QA", { exact: true })).toBeVisible();
         await expect(diplomas.getByText("Pendiente de cierre").first()).toBeVisible();
+        const publicCertificateArticle = diplomas.locator("article.member-certificate-course").filter({ hasText: "Jornada pública QA" });
+        const enrollmentCertificateRegion = publicCertificateArticle.getByRole("region", { name: "Certificados de inscripción", exact: true });
+        await expect(enrollmentCertificateRegion.getByRole("heading", { name: "Certificados de inscripción", exact: true })).toBeVisible();
+        await expect(enrollmentCertificateRegion).toContainText("No acredita asistencia");
+        const enrollmentCertificateLink = enrollmentCertificateRegion.getByRole("link", { name: "Descargar certificado de inscripción", exact: true });
+        await expect(enrollmentCertificateLink).toHaveAttribute("href", new URL(certificatePath).pathname + "?download=1");
+        const diplomaRegion = publicCertificateArticle.getByRole("region", { name: "Diplomas y acreditaciones de formación realizada", exact: true });
+        await expect(diplomaRegion.getByRole("heading", { name: "Diplomas y acreditaciones de formación realizada", exact: true })).toBeVisible();
+        await expect(diplomaRegion).toContainText("Se emite cuando se acredite la formación realizada");
         expect((await member.request.get(certificatePath)).status()).toBe(200);
+        const futureDiplomaURL = `${campus.baseURL}/api/diplomas/public-qa/member.pdf`;
+        expect((await member.request.get(futureDiplomaURL)).status()).toBe(403);
+        const earlyIssue = await admin.request.post(`${campus.baseURL}/api/courses/public-qa/members/member/diploma`);
+        expect(earlyIssue.status(), await earlyIssue.text()).toBe(400);
+        const afterEarlyIssue = await (await admin.request.get(`${campus.baseURL}/api/state`)).json();
+        expect(afterEarlyIssue.courses.find(({ id }) => id === "public-qa").diplomaReady).not.toContain("member");
+        expect((await member.request.get(futureDiplomaURL)).status()).toBe(403);
         const downloadPromise = member.waitForEvent("download");
-        await member.evaluate((href) => { const link = document.createElement("a"); link.href = href; link.download = "certificado-inscripcion.pdf"; document.body.append(link); link.click(); link.remove(); }, new URL(certificatePath, campus.baseURL).toString());
+        await enrollmentCertificateLink.click();
         const download = await downloadPromise;
         expect(download.suggestedFilename()).toBe("certificado-inscripcion.pdf");
         expect((await readFile(await download.path())).subarray(0, 4).toString()).toBe("%PDF");
@@ -887,7 +903,7 @@ for (const { name, browserName, options } of profiles) {
         expect((await other.request.get(diplomaURL)).status()).toBe(403);
         await member.reload();
         if (options.isMobile) await member.getByRole("button", { name: "Abrir menú principal" }).click();
-        await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Mis diplomas", exact: true }).click({ timeout: 12000 });
+        await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Mis certificados", exact: true }).click({ timeout: 12000 });
         const diploma = panel.locator("article.table-card").filter({ hasText: "Práctica realizada QA" });
         await expect(diploma).toContainText("100% asistencia");
         const diplomaPromise = member.waitForEvent("download");
@@ -921,8 +937,10 @@ for (const { name, browserName, options } of profiles) {
 
         await member.reload();
         if (options.isMobile) await member.getByRole("button", { name: "Abrir menú principal" }).click();
-        await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Mis diplomas", exact: true }).click({ timeout: 12000 });
-        await expect(panel.locator("#campusSectionDiplomas").getByRole("link", { name: /Descargar certificado de inscripción/ })).toHaveCount(0);
+        await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Mis certificados", exact: true }).click({ timeout: 12000 });
+        await expect(panel.locator("#campusSectionDiplomas").locator("article.member-certificate-course")
+          .filter({ hasText: "Jornada pública QA" })
+          .getByRole("link", { name: /Descargar certificado de inscripción/ })).toHaveCount(0);
         if (options.isMobile) await member.getByRole("button", { name: "Abrir menú principal" }).click();
         await (options.isMobile ? member.locator("#nav") : nav).getByRole("button", { name: "Campus", exact: true }).click({ timeout: 12000 });
         await panel.getByRole("button", { name: /^Historial/ }).click();
@@ -986,7 +1004,7 @@ test("la valoración libera la descarga directa sin saltarse requisitos", async 
     expect(retry.feedbackResponses).toHaveLength(1);
     await expect(directLink).toBeVisible();
     await member.reload();
-    await member.locator("#nav").getByRole("button", { name: "Mis diplomas", exact: true }).click();
+    await member.locator("#nav").getByRole("button", { name: "Mis certificados", exact: true }).click();
     const diploma = member.locator("#mainPanel article.table-card").filter({ hasText: "Encuesta de detectores QA" });
     await expect(diploma.getByRole("link", { name: "Descargar PDF", exact: true })).toBeVisible();
     expect((await member.request.get(pdfPath("member"))).status()).toBe(200);

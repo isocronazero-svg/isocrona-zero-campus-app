@@ -149,7 +149,7 @@ const publicAppSnippets = [
   'const ASSOCIATE_ADMIN_ONLY_ACTIONS = new Set([',
   'Estas en modo socio/alumno. Vuelve a administracion para abrir esa zona.',
   'label: "Mi aula"',
-  'label: "Mis diplomas"',
+  'label: "Mis certificados"',
   'id="associateSectionToday"',
   "Hoy en socios",
   "Pendiente de revisar",
